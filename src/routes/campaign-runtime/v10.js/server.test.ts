@@ -26,8 +26,11 @@ async function mount(
 		template?: boolean;
 		youtube?: boolean;
 		youtubePoster?: boolean;
+		inquiryOptIn?: boolean;
 		formMapping?: boolean;
 		failLead?: boolean;
+		deferPaint?: boolean;
+		attributionFailure?: number;
 		leadReceipt?: string;
 	} = {}
 ) {
@@ -56,8 +59,15 @@ async function mount(
 	const order: string[] = [];
 	let finishTracking: () => void = () => {};
 	let finishVisit: (value: Response) => void = () => {};
+	let linkAttempts = 0;
 	const fetch = vi.fn(async (url: string, init?: RequestInit) => {
 		order.push(url);
+		if (
+			url === '/api/runtime/v1/forms/attribution' &&
+			options.attributionFailure &&
+			!linkAttempts++
+		)
+			return new Response(null, { status: options.attributionFailure });
 		if (url.startsWith('/api/runtime/v1/tracking')) {
 			if (options.deferTracking)
 				await new Promise<void>((resolve) => {
@@ -68,6 +78,7 @@ async function mount(
 				JSON.stringify({
 					data: {
 						gtmContainerId: 'GTM-TEST',
+						inquiryOptIn: options.inquiryOptIn,
 						mappings: options.formMapping
 							? [
 									{
@@ -104,7 +115,10 @@ async function mount(
 			JSON.stringify({ data: { visitId: 17, visitReceipt: 'page-receipt', message: 'Danke' } })
 		);
 	});
+	const frames: Array<() => void> = [];
 	Object.assign(win, {
+		requestAnimationFrame: (cb: () => void) =>
+			options.deferPaint ? frames.push(cb) : setImmediate(cb),
 		fetch,
 		IntersectionObserver: class {
 			observe() {}
@@ -185,6 +199,7 @@ async function mount(
 		click,
 		settle,
 		finishTracking: () => finishTracking(),
+		frame: () => frames.shift()?.(),
 		finishVisit: () =>
 			finishVisit(
 				new Response(JSON.stringify({ data: { visitId: 17, visitReceipt: 'page-receipt' } }))
@@ -207,6 +222,54 @@ const saved = (extra: Record<string, unknown> = {}) => ({
 });
 
 describe('runtime v10 consent', () => {
+	it('sends only a checked inquiry opt-in to intake and keeps banner denial intact', async () => {
+		const app = await mount({ inquiryOptIn: true });
+		await app.click('[data-cs-consent-reject]');
+		const form = app.win.document.querySelector('form')!;
+		const box = form.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+		expect(box.checked).toBe(false);
+		const send = async () => {
+			form.dispatchEvent(new app.win.Event('submit', { bubbles: true, cancelable: true }));
+			await app.settle();
+		};
+		await send();
+		expect(app.posts('/lead')[0]).not.toHaveProperty('inquiryOptIn');
+		box.checked = true;
+		await send();
+		expect(app.posts('/lead')[1].inquiryOptIn).toEqual({
+			kind: 'gclid',
+			clickId: 'test',
+			text: 'Ja, ich helfe Christoph Holz. Google darf diese Anfrage mitzählen.'
+		});
+		expect(app.signals()).toMatchObject({ ad_user_data: 'denied' });
+		expect(app.order).not.toContain('script');
+	});
+	it('omits a second opt-in when the form already has a conversion mapping', async () => {
+		const app = await mount({ inquiryOptIn: true, formMapping: true });
+		expect(app.win.document.querySelector('form input[type="checkbox"]')).toBeNull();
+	});
+	it('starts the visit before paint but waits for a rendering opportunity before GTM', async () => {
+		const app = await mount({ settings: { mode: 'advanced' }, deferPaint: true });
+		expect(app.posts('/visits')).toHaveLength(1);
+		app.frame();
+		expect(app.order).not.toContain('script');
+		app.frame();
+		expect(app.order.filter((x) => x === 'script')).toHaveLength(1);
+	});
+	it.each([
+		[503, 2],
+		[403, 1]
+	])('handles attribution HTTP %i without repeating the inquiry', async (status, count) => {
+		const app = await mount({ leadReceipt: 'receipt', attributionFailure: status });
+		await app.click('[data-cs-consent-accept]');
+		app.win.document
+			.querySelector('form')!
+			.dispatchEvent(new app.win.Event('submit', { bubbles: true, cancelable: true }));
+		await app.settle();
+		await new Promise((resolve) => setTimeout(resolve, 450));
+		expect(app.posts('/lead')).toHaveLength(1);
+		expect(app.posts('/api/runtime/v1/forms/attribution')).toHaveLength(count);
+	});
 	it('preserves an authored still until the visitor plays the video', async () => {
 		const app = await mount({ youtube: true, youtubePoster: true });
 		expect(

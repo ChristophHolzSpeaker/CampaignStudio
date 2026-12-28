@@ -14,6 +14,9 @@ export const GET: RequestHandler = async ({ url }) => {
 			data: {
 				gtmContainerId: config.gtmContainerId,
 				consent: config.consent,
+				...(config.inquiryOptIn && !config.mappings.some((m) => m.event === 'form_submit')
+					? { inquiryOptIn: true }
+					: {}),
 				mappings: config.mappings.filter((m) => m.channel === 'browser')
 			}
 		},

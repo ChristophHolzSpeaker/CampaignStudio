@@ -56,6 +56,14 @@ export const _openApiDocument = {
 		'/api/public/v1/campaigns': {
 			get: {
 				operationId: 'listCampaigns',
+				parameters: [
+					{
+						name: 'publishedOnly',
+						in: 'query',
+						description: 'Only campaigns with published pages and only their published versions.',
+						schema: { type: 'boolean', default: false }
+					}
+				],
 				summary: 'List campaigns for external navigation',
 				description:
 					'Returns campaign navigation items with all landing page versions and tokenized iframe embed URLs for trusted external editing interfaces.',
