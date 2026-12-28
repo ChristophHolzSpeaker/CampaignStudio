@@ -13,7 +13,7 @@ const CONSENT_RUNTIME_VERSIONS = ['v6', 'v7', 'v8', 'v9', 'v10'];
 
 export function artifactRuntimeScriptUrl(version: string): string {
 	// The scripts are cached immutably. The new banner needs the matching handlers.
-	if (version === 'v10') return '/campaign-runtime/v10.js?revision=edge-1';
+	if (version === 'v10') return '/campaign-runtime/v10.js?revision=edge-2';
 	const revision = CONSENT_RUNTIME_VERSIONS.includes(version) ? '?revision=explicit-consent-1' : '';
 	return `/campaign-runtime/${version}.js${revision}`;
 }
@@ -148,7 +148,7 @@ export function artifactResponseHeaders(
 		...(hasConsent
 			? {}
 			: { ETag: `"${page.contentSha256}-${page.runtimeVersion}-${ARTIFACT_RENDERER_REVISION}"` }),
-		'Content-Security-Policy': `default-src 'none'; base-uri 'none'; object-src 'none'; script-src 'self' https://www.youtube.com${['v5', 'v6', 'v7', 'v8', 'v9', 'v10'].includes(page.runtimeVersion) && !preview ? ' https://www.googletagmanager.com https://www.googleadservices.com https://googleads.g.doubleclick.net https://www.google.com' : ''}; style-src 'self' 'unsafe-inline' https: ${publicAssetOrigin}; img-src 'self' data: blob: https: ${publicAssetOrigin}; font-src 'self' data: https: ${publicAssetOrigin}; media-src 'self' blob: https: ${publicAssetOrigin}; connect-src 'self'${['v5', 'v6', 'v7', 'v8', 'v9', 'v10'].includes(page.runtimeVersion) && !preview ? ' https://pagead2.googlesyndication.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https://www.googleadservices.com https://googleads.g.doubleclick.net https://www.google.com https://www.google.de https://*.doubleclick.net' : ''}; form-action 'self'; frame-src 'self' https://www.youtube-nocookie.com${['v5', 'v6', 'v7', 'v8', 'v9', 'v10'].includes(page.runtimeVersion) && !preview ? ' https://www.googletagmanager.com https://td.doubleclick.net https://www.google.com' : ''}; frame-ancestors ${frameAncestors}`,
+		'Content-Security-Policy': `default-src 'none'; base-uri 'none'; object-src 'none'; script-src 'self' https://www.youtube.com${['v5', 'v6', 'v7', 'v8', 'v9', 'v10'].includes(page.runtimeVersion) && !preview ? ' https://www.googletagmanager.com https://www.googleadservices.com https://googleads.g.doubleclick.net https://www.google.com' : ''}; style-src 'self' 'unsafe-inline' https: ${publicAssetOrigin}; img-src 'self' data: blob: https: ${publicAssetOrigin}; font-src 'self' data: https: ${publicAssetOrigin}; media-src 'self' blob: https: ${publicAssetOrigin}; connect-src 'self'${['v5', 'v6', 'v7', 'v8', 'v9', 'v10'].includes(page.runtimeVersion) && !preview ? ' https://pagead2.googlesyndication.com https://*.google-analytics.com https://analytics.google.com https://*.analytics.google.com https://www.googletagmanager.com https://www.googleadservices.com https://googleads.g.doubleclick.net https://www.google.com https://www.google.de https://*.doubleclick.net' : ''}; form-action 'self'; frame-src 'self' https://www.youtube-nocookie.com${['v5', 'v6', 'v7', 'v8', 'v9', 'v10'].includes(page.runtimeVersion) && !preview ? ' https://www.googletagmanager.com https://td.doubleclick.net https://www.google.com' : ''}; frame-ancestors ${frameAncestors}`,
 		'Referrer-Policy': 'strict-origin-when-cross-origin',
 		'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
 		'X-Content-Type-Options': 'nosniff',

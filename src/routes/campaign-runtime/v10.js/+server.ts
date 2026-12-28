@@ -41,9 +41,16 @@ const runtimeSource = String.raw`(() => {
   let flushing = false;
   const identifier = (value) => /^[a-z][a-zA-Z0-9_-]{0,63}$/.test(value || '') ? value : undefined;
   const eventName = (value) => /^[a-z][a-z0-9_]{0,39}$/.test(value || '') ? value : undefined;
+  // Consent can start internal statistics after GTM already received the page view.
+  // Count a view only when dispatched, since a new consent snapshot clears queued tags.
+  let pageViewTagged = false;
   const tag = (e) => {
     if (!googleAllowed()) return;
     if (!trackingConfig || appliedConsentRevision !== consentRevision || !consentRevision) { if (pendingTags.length < 200) pendingTags.push(e); return; }
+    if (e.name === 'page_view') {
+      if (pageViewTagged) return;
+      pageViewTagged = true;
+    }
     const mappings = trackingConfig.mappings || [];
     const mapping = mappings.find(m => m.event === e.name && m.action === e.action)
       || mappings.find(m => m.event === e.name && !m.action);
