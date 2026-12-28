@@ -602,7 +602,7 @@ Published v10 HTML is shared for up to 60 seconds on Vercel. The browser resolve
 
 Campaign settings may select one indexable artifact slug. New campaigns seed the speaker privacy and imprint links. V10 authors may use {{CS_PAGE_ID}} for the numeric version-specific campaign page ID. Support published-only campaign navigation, idempotent identical file retries and bounded parallel asset writes.
 
-The v10 form can request separate permission to attribute a later confirmed booking. The server binds the original click to the signed landing visit and submitted form, stores the text and consent time and expires access 90 days after landing. Only an explicit manual visit outcome for the configured booking action may use it. Banner consent, browser measurement and older inquiry-only permissions remain independent. Scheduled cleanup deletes expired grants.
+The v10 form can request separate permission to count a genuine speaking inquiry when an operator qualifies it. The server binds the original click to the signed landing visit and submitted form, stores the text and consent time and expires access 90 days after landing. Only an explicit lead_marked_eligible decision for the original visit and action 7755799338 may use it. Qualification time is the conversion time. Company recognition, form submission, AI classification, calendar appointments and contract wins cannot trigger this permission. Exclude contract value from the upload. Banner consent, browser measurement and older inquiry-only permissions remain independent. Scheduled cleanup deletes expired grants.
 
 ## Internal engagement revenue
 

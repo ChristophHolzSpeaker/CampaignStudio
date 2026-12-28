@@ -6,7 +6,7 @@ export const manualDestination = {
 	customerId: '2354667197',
 	conversionActionId: '7755799338'
 } as const;
-export const manualEvents = ['lead_marked_eligible', 'company_identified'] as const;
+const manualEvents = ['lead_marked_eligible', 'company_identified'] as const;
 export function withManualOutcomeDefaults(config: TrackingConfig): TrackingConfig {
 	const mappings = [...config.mappings];
 	for (const event of manualEvents) {

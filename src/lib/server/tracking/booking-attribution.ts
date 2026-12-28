@@ -6,21 +6,23 @@ import {
 	lead_events
 } from '$lib/server/db/schema';
 import {
-	bookingConsentText,
+	inquiryConsentText,
 	type bookingOptInSchema,
 	type TrackingConfig
 } from '$lib/tracking/contract';
 import type { z } from 'zod';
 
-import { manualEvents, manualDestination } from '$lib/tracking/manual-outcomes';
+import { manualDestination } from '$lib/tracking/manual-outcomes';
 export const bookingWindowMs = 90 * 86400000;
-export function manualBookingMapping(
+export function qualifiedInquiryMapping(
 	name: string,
 	mapping: TrackingConfig['mappings'][number] | undefined
 ) {
 	return (
-		manualEvents.some((event) => event === name) &&
+		// Only a human qualification of this inquiry may use the form permission.
+		name === 'lead_marked_eligible' &&
 		mapping?.channel === 'offline' &&
+		!mapping.action &&
 		mapping.customerId === manualDestination.customerId &&
 		mapping.conversionActionId === manualDestination.conversionActionId
 	);
@@ -94,7 +96,7 @@ function matchingForms(before: Date) {
 		eq(lead_events.campaign_visit_id, grants.campaign_visit_id),
 		eq(lead_events.campaign_id, campaign_visits.campaign_id),
 		eq(lead_events.campaign_page_id, campaign_visits.campaign_page_id),
-		eq(grants.consent_text, bookingConsentText),
+		eq(grants.consent_text, inquiryConsentText),
 		lte(grants.observed_at, before),
 		gt(grants.expires_at, new Date(Math.max(Date.now(), before.getTime())))
 	);

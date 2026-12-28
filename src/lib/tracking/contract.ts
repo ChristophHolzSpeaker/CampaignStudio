@@ -94,10 +94,7 @@ export const inquiryOptInSchema = z
 		clickId: z.string().regex(/^[A-Za-z0-9_.~-]{1,512}$/)
 	})
 	.strict();
-export const bookingConsentText =
-	'Ja, ich helfe Christoph Holz. Google darf eine spätere Buchung aus dieser Anfrage meinem Anzeigenklick zuordnen. Die Klick-ID wird dafür bis zu 90 Tage gespeichert.';
 export const bookingOptInSchema = inquiryOptInSchema.extend({
-	text: z.literal(bookingConsentText),
 	receipt: z.string().min(1).max(1024)
 });
 export const trackingConfigSchema = z

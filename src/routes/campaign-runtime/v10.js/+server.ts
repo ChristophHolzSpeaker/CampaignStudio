@@ -1,6 +1,6 @@
 import { startEmailAttribution } from '$lib/tracking/email-browser';
 import { consentRuntimeV10Source } from '$lib/artifacts/consent-runtime-v10';
-import { bookingConsentText } from '$lib/tracking/contract';
+import { inquiryConsentText } from '$lib/tracking/contract';
 import { dev } from '$app/environment';
 import type { RequestHandler } from './$types';
 
@@ -93,7 +93,7 @@ const runtimeSource = String.raw`(() => {
     const params=new URLSearchParams(landingSearch);
     const kind=['gclid','gbraid','wbraid'].find(k=>/^[A-Za-z0-9_.~-]{1,512}$/.test(params.get(k)||''));
     if (!kind) return;
-    const text=${JSON.stringify(bookingConsentText)};
+    const text=${JSON.stringify(inquiryConsentText)};
     document.querySelectorAll('form[data-cs-form="lead-intake"]').forEach(form=>{
       const submit=form.querySelector('[type="submit"]');
       if (!submit) return;

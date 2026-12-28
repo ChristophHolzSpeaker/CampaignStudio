@@ -34,7 +34,7 @@ const page = vi.hoisted(() => vi.fn());
 vi.mock('$lib/server/artifacts/repository', () => ({ getPublishedArtifactPageById: page }));
 import { POST as visit } from '../../../routes/api/runtime/v1/visits/+server';
 import { POST as submit } from '../../../routes/api/runtime/v1/forms/lead-intake/+server';
-import { bookingConsentText } from '$lib/tracking/contract';
+import { inquiryConsentText } from '$lib/tracking/contract';
 import { db } from '$lib/server/db';
 import {
 	campaigns,
@@ -58,7 +58,7 @@ import { journeyClicks } from './attribution';
 import { purgeExpiredFormConsentEvidence } from './form-consent-evidence';
 
 describe.runIf(Boolean(process.env.CS_TEST_DATABASE_URL))(
-	'manual booking after banner denial',
+	'manual inquiry qualification after banner denial',
 	() => {
 		let id: number, pid: number, vid: number, slug: string, receipt: string;
 		const visitor = crypto.randomUUID();
@@ -97,12 +97,11 @@ describe.runIf(Boolean(process.env.CS_TEST_DATABASE_URL))(
 				{ visitorIdentifier: visitor, campaignPageId: pid }
 			);
 		const query = { name: 'lead_marked_eligible' };
-		const won = () => ({
+		const qualify = () => ({
 			...query,
-			externalEventId: 'won:example',
+			externalEventId: 'qualified:example',
 			occurredAt: new Date().toISOString(),
-			value: 5400,
-			currency: 'EUR',
+
 			adUserDataConsent: 'GRANTED' as const
 		});
 		const form = async (clickId = 'original') => {
@@ -110,7 +109,7 @@ describe.runIf(Boolean(process.env.CS_TEST_DATABASE_URL))(
 				request({
 					fields: { email: 'test@example.org', scope: 'Private notes' },
 					bookingOptIn: clickId
-						? { receipt, kind: 'gclid', clickId, text: bookingConsentText }
+						? { receipt, kind: 'gclid', clickId, text: inquiryConsentText }
 						: undefined
 				})
 			);
@@ -288,6 +287,45 @@ describe.runIf(Boolean(process.env.CS_TEST_DATABASE_URL))(
 				cents: 9995
 			});
 		});
+		it('counts a manually confirmed request immediately, without a sale, company lookup or revenue upload', async () => {
+			const event = await form();
+			const [grant] = await db.select().from(grants).where(eq(grants.form_event_id, event.id));
+			expect(grant.consent_text).toBe(
+				'Ja, ich helfe Christoph Holz. Google darf diese Anfrage mitzählen.'
+			);
+			expect((await getVisitTracking(vid, query))?.deliveries).toEqual([]);
+			for (const name of [
+				'company_identified',
+				'booking_calendar_confirmed',
+				'engagement_won',
+				'form_submit'
+			]) {
+				const result = await getVisitTracking(vid, { name });
+				expect(result?.bookingAttribution).toBeNull();
+				expect(result?.readiness.ready).toBe(false);
+			}
+			expect(
+				(await getVisitTracking(vid, { ...query, action: 'signed_contract' }))?.readiness.ready
+			).toBe(false);
+			const input = qualify();
+			const delivery = await recordVisitOutcome(vid, { ...input, value: 5400, currency: 'EUR' });
+			expect(delivery.status).toBe('pending');
+			await processConversions([delivery.id]);
+			expect(ingestConversion).toHaveBeenCalledTimes(1);
+			const payload = vi.mocked(ingestConversion).mock.calls[0][0];
+			expect(payload).toMatchObject({
+				destinations: [{ productDestinationId: '7755799338' }],
+				events: [{ eventTimestamp: input.occurredAt, adIdentifiers: { gclid: 'original' } }]
+			});
+			expect(JSON.stringify(payload)).not.toMatch(
+				/conversionValue|currency|example.org|Private notes/
+			);
+			expect(
+				(
+					await db.select().from(lead_journeys).where(eq(lead_journeys.id, event.lead_journey_id!))
+				)[0].current_stage
+			).toBe('new');
+		});
 		it('links a cookieless form to the original visit, survives a later visit and sends once on day 89', async () => {
 			const event = await form();
 			expect(event.campaign_visit_id).toBe(vid);
@@ -320,10 +358,14 @@ describe.runIf(Boolean(process.env.CS_TEST_DATABASE_URL))(
 			expect(tracking).toMatchObject({
 				readiness: { ready: true },
 				consent: { adUserDataConsent: 'DENIED' },
-				bookingAttribution: { formEventId: event.id, journeyId: event.lead_journey_id }
+				bookingAttribution: {
+					scope: 'qualified_booking_request',
+					formEventId: event.id,
+					journeyId: event.lead_journey_id
+				}
 			});
 			expect(JSON.stringify(tracking)).not.toContain('original');
-			const input = won();
+			const input = qualify();
 			const [a, b] = await Promise.all([
 				recordVisitOutcome(vid, input),
 				recordVisitOutcome(vid, input)
@@ -332,8 +374,7 @@ describe.runIf(Boolean(process.env.CS_TEST_DATABASE_URL))(
 			await expect(
 				recordVisitOutcome(vid, {
 					...input,
-					name: 'company_identified',
-					externalEventId: 'second-button'
+					externalEventId: 'second-decision'
 				})
 			).rejects.toMatchObject({ status: 409 });
 			expect(a.status).toBe('pending');
@@ -353,8 +394,7 @@ describe.runIf(Boolean(process.env.CS_TEST_DATABASE_URL))(
 						transactionId: a.event_id,
 						eventSource: 'OTHER',
 						eventTimestamp: input.occurredAt,
-						conversionValue: 5400,
-						currency: 'EUR',
+
 						adIdentifiers: { gclid: 'original' },
 						consent: { adUserData: 'CONSENT_GRANTED', adPersonalization: 'CONSENT_DENIED' }
 					}
@@ -363,7 +403,7 @@ describe.runIf(Boolean(process.env.CS_TEST_DATABASE_URL))(
 		});
 		it('does not allow the CRM to widen the permission or override an explicit refusal', async () => {
 			await form();
-			const input = won();
+			const input = qualify();
 			const denied = await recordVisitOutcome(vid, { ...input, adUserDataConsent: 'DENIED' });
 			expect(denied).toMatchObject({ status: 'blocked', last_error: 'consent_denied' });
 			await db
@@ -400,7 +440,7 @@ describe.runIf(Boolean(process.env.CS_TEST_DATABASE_URL))(
 			await decline(evidenceRef);
 			await form();
 			await decline(evidenceRef);
-			const delivery = await recordVisitOutcome(vid, won());
+			const delivery = await recordVisitOutcome(vid, qualify());
 			expect(delivery.status).toBe('pending');
 			await decline('cs:' + crypto.randomUUID());
 			await processConversions([delivery.id]);
@@ -410,7 +450,7 @@ describe.runIf(Boolean(process.env.CS_TEST_DATABASE_URL))(
 		it('rejects expired queued evidence at the 90-day boundary and purges it', async () => {
 			await form();
 			const [g] = await db.select().from(grants).where(eq(grants.campaign_visit_id, vid));
-			const delivery = await recordVisitOutcome(vid, won());
+			const delivery = await recordVisitOutcome(vid, qualify());
 			vi.useFakeTimers({ toFake: ['Date'] });
 			vi.setSystemTime(g.expires_at);
 			expect((await getVisitTracking(vid, query))?.readiness.ready).toBe(false);

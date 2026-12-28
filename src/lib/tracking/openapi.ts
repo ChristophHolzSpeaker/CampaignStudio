@@ -26,7 +26,7 @@ const journeyTrackingResponse = {
 							bookingAttributions: {
 								type: 'array',
 								description:
-									'Select the original form and use its visitId for manual booking readiness. No click IDs.',
+									'Select the original form and use its visitId for manual inquiry qualification. No click IDs.',
 								items: {
 									type: 'object',
 									properties: {
@@ -94,9 +94,9 @@ const visitReadinessResponse = {
 							bookingAttribution: {
 								type: ['object', 'null'],
 								description:
-									'Permission for this single manual booking only. Banner consent is unchanged.',
+									'Permission to count this inquiry once when manually qualified. Banner consent is unchanged.',
 								properties: {
-									scope: { const: 'manual_booking' },
+									scope: { const: 'qualified_booking_request' },
 									formEventId: { type: 'string', format: 'uuid' },
 									journeyId: { type: 'string', format: 'uuid' },
 									consentedAt: { type: 'string', format: 'date-time' },
@@ -181,6 +181,8 @@ export const trackingApiPaths = {
 	'/api/public/v1/campaign-visits/{id}/outcomes': {
 		post: {
 			operationId: 'recordVisitOutcome',
+			description:
+				'For a legitimate booking request, use lead_marked_eligible on the original visit at the time of manual qualification. Omit action, value and currency. Company identification, calendar bookings and signed contracts cannot use the inquiry permission.',
 			summary: 'Record an explicit visit outcome without creating a lead journey (crm-write token)',
 			security,
 			parameters: visitParameters,

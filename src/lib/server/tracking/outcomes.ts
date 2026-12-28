@@ -1,4 +1,4 @@
-import { manualBookingMapping, bookingGrant } from './booking-attribution';
+import { qualifiedInquiryMapping, bookingGrant } from './booking-attribution';
 import { effectiveVisitConsent, visitConsentPolicy } from './consent-policy';
 import { journeyConsent } from './journey-consent';
 import { createHash } from 'node:crypto';
@@ -68,8 +68,7 @@ async function recordScopedOutcome(
 				throw new OutcomeError(409, 'externalEventId already used with different data');
 			return duplicate;
 		}
-		// Both CRM buttons target the same manual action. Serialize on the
-		// permission as well as the retry key, even for different external IDs.
+		// One qualification per opted-in form even if the CRM changes its retry key.
 		if (bookingFormId && !blocked) {
 			await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${bookingFormId},1))`);
 			const [prior] = await tx
@@ -84,7 +83,8 @@ async function recordScopedOutcome(
 					)
 				)
 				.limit(1);
-			if (prior) throw new OutcomeError(409, 'This inquiry already has a manual booking delivery');
+			if (prior)
+				throw new OutcomeError(409, 'This booking request already has a qualification delivery');
 		}
 		await tx.insert(tracking_events).values({
 			id: eventId,
@@ -197,7 +197,7 @@ export async function processConversions(deliveryIds?: string[]) {
 					const evidence = event?.payload as
 						| { bookingFormId?: string; consentSource?: string }
 						| undefined;
-					if (evidence?.consentSource === 'manual_booking') {
+					if (evidence?.bookingFormId || evidence?.consentSource === 'qualified_booking_request') {
 						const config = await getTrackingConfig(event.campaign_id);
 						const mapping = findMapping(
 							config,
@@ -218,9 +218,11 @@ export async function processConversions(deliveryIds?: string[]) {
 						const target = original.destinations[0];
 						if (
 							!proof ||
+							evidence.consentSource !== 'qualified_booking_request' ||
+							event.action !== null ||
 							proof.grant.form_event_id !== evidence.bookingFormId ||
 							event.source !== 'crm' ||
-							!manualBookingMapping(event.event_name, mapping) ||
+							!qualifiedInquiryMapping(event.event_name, mapping) ||
 							target.productDestinationId !== mapping?.conversionActionId ||
 							target.operatingAccount.accountId !== mapping?.customerId ||
 							original.events[0].consent.adUserData !== 'CONSENT_GRANTED'
@@ -309,7 +311,7 @@ async function prepareOutcome(
 	let click: Pick<typeof ad_clicks.$inferSelect, 'click_id' | 'kind' | 'captured_at'> | undefined;
 	let bookingFormId: string | undefined;
 	let blocked: string | null = null;
-	let consentSource: 'visitor_record' | 'owner_default' | 'manual_booking' | undefined;
+	let consentSource: 'visitor_record' | 'owner_default' | 'qualified_booking_request' | undefined;
 	if (scope.visitId !== undefined) {
 		const result = await visitReadiness(scope.visitId, {
 			name: input.name,
@@ -330,7 +332,7 @@ async function prepareOutcome(
 				? 'consent_denied'
 				: (reasons.find((reason) => blockers.includes(reason)) ?? null);
 		bookingFormId = result.booking?.grant.form_event_id;
-		consentSource = bookingFormId ? 'manual_booking' : result.effectiveConsent.source;
+		consentSource = bookingFormId ? 'qualified_booking_request' : result.effectiveConsent.source;
 		campaignId = result.visit.campaign_id;
 		pageId = result.visit.campaign_page_id ?? undefined;
 		mapping = result.mapping;
@@ -386,7 +388,8 @@ async function prepareOutcome(
 							? 'CONSENT_GRANTED'
 							: 'CONSENT_DENIED'
 				},
-				...((input.value ?? mapping.value) !== undefined
+				// A form opt-in covers counting a request. Keep contract revenue internal.
+				...(!bookingFormId && (input.value ?? mapping.value) !== undefined
 					? {
 							conversionValue: input.value ?? mapping.value,
 							currency: input.currency ?? mapping.currency
@@ -419,7 +422,7 @@ export async function refreshBlockedOutcome(id: string) {
 		if (!scope) throw new OutcomeError(409, 'Delivery has no attribution scope');
 		const prepared = await prepareOutcome(scope, input, row.event.id);
 		if (bookingFormId || prepared.bookingFormId)
-			throw new OutcomeError(409, 'A blocked booking requires a new explicit decision');
+			throw new OutcomeError(409, 'A blocked inquiry requires a new explicit decision');
 		const original = row.delivery.request_payload as {
 			destinations: unknown[];
 			events: Array<Record<string, unknown>>;

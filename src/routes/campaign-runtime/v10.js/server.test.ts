@@ -262,7 +262,7 @@ describe('runtime v10 consent', () => {
 		expect(app.posts('/lead')[1].bookingOptIn).toEqual({
 			kind: 'gclid',
 			clickId: 'test',
-			text: expect.stringContaining('90 Tage'),
+			text: 'Ja, ich helfe Christoph Holz. Google darf diese Anfrage mitzählen.',
 			receipt: 'proof'
 		});
 		expect(app.signals()).toMatchObject({ ad_user_data: 'denied' });

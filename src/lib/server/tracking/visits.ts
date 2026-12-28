@@ -1,4 +1,4 @@
-import { bookingGrant, manualBookingMapping } from './booking-attribution';
+import { bookingGrant, qualifiedInquiryMapping } from './booking-attribution';
 import { effectiveVisitConsent, visitConsentPolicy } from './consent-policy';
 import { and, desc, eq, lte, inArray, or, isNull, ne } from 'drizzle-orm';
 import { env } from '$env/dynamic/private';
@@ -154,9 +154,10 @@ export async function visitReadiness(
 	if (visit.visited_at > before) reasons.push('outcome_predates_visit');
 	if (before.getTime() > Date.now() + 60000) reasons.push('outcome_in_future');
 	if (!mapping) reasons.push('missing_offline_mapping');
-	const booking = manualBookingMapping(query.name, mapping)
-		? await bookingGrant(visitId, before, config)
-		: null;
+	const booking =
+		!query.action && qualifiedInquiryMapping(query.name, mapping)
+			? await bookingGrant(visitId, before, config)
+			: null;
 	const click = booking
 		? {
 				kind: booking.grant.click_kind,
@@ -204,7 +205,7 @@ export async function getVisitTracking(
 					journeyId: result.booking.journeyId,
 					consentedAt: result.booking.grant.observed_at,
 					expiresAt: result.booking.grant.expires_at,
-					scope: 'manual_booking'
+					scope: 'qualified_booking_request'
 				}
 			: null,
 		clicks: (result.booking && result.click ? [result.click] : result.clicks).map((c) => ({
