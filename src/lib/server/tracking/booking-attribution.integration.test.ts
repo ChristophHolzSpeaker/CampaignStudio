@@ -1,0 +1,333 @@
+import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
+import { eq, inArray } from 'drizzle-orm';
+vi.mock('$env/dynamic/private', () => ({
+	env: {
+		DATABASE_URL:
+			process.env.CS_TEST_DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:54322/postgres',
+		ARTIFACT_PREVIEW_TOKEN_SECRET: 'test-only',
+		CRM_WRITE_API_TOKEN: 'test',
+		CRON_SECRET: 'test'
+	}
+}));
+vi.mock('./google', () => ({
+	googleConfigured: () => true,
+	ingestConversion: vi.fn(async () => 'request'),
+	conversionStatus: vi.fn(),
+	GoogleDeliveryError: class extends Error {}
+}));
+vi.mock('$lib/server/bookings', () => ({
+	classifyLeadBookingIntent: async () => null,
+	isLeadBookingIntentApproved: () => false
+}));
+vi.mock('$lib/server/bookings/woody-email-service', () => ({
+	sendBookingLinkInviteEmailForLeadSubmission: vi.fn()
+}));
+vi.mock('$lib/server/notifications/booking-form-submission', () => ({
+	notifyBookingFormSubmission: vi.fn()
+}));
+vi.mock('$lib/server/runtime/http', () => ({
+	enforceSameOrigin: () => null,
+	enforceRuntimeRateLimit: async () => null,
+	readLimitedJson: (r: Request) => r.json()
+}));
+const page = vi.hoisted(() => vi.fn());
+vi.mock('$lib/server/artifacts/repository', () => ({ getPublishedArtifactPageById: page }));
+import { POST as visit } from '../../../routes/api/runtime/v1/visits/+server';
+import { POST as submit } from '../../../routes/api/runtime/v1/forms/lead-intake/+server';
+import { bookingConsentText } from '$lib/tracking/contract';
+import { db } from '$lib/server/db';
+import {
+	campaigns,
+	campaign_pages,
+	campaign_visits,
+	lead_events,
+	lead_journeys,
+	campaign_tracking,
+	tracking_events,
+	conversion_deliveries,
+	page_artifacts,
+	inquiry_opt_ins,
+	booking_attribution_grants as grants
+} from '$lib/server/db/schema';
+import { getVisitTracking, recordVisitConsent } from './visits';
+import { processConversions, recordVisitOutcome } from './outcomes';
+import { ingestConversion } from './google';
+import { journeyBookingGrants, bookingWindowMs } from './booking-attribution';
+import { journeyClicks } from './attribution';
+import { purgeExpiredFormConsentEvidence } from './form-consent-evidence';
+
+describe.runIf(Boolean(process.env.CS_TEST_DATABASE_URL))(
+	'manual booking after banner denial',
+	() => {
+		let id: number, pid: number, vid: number, slug: string, receipt: string;
+		const visitor = crypto.randomUUID();
+		const evidenceRef = 'cs:' + crypto.randomUUID();
+		const policyVersion = 'cs-consent-v1';
+		const request = (body: object) =>
+			({
+				url: new URL('https://example.org'),
+				request: new Request('https://example.org', {
+					method: 'POST',
+					body: JSON.stringify({ campaignPageId: pid, ...body })
+				}),
+				cookies: {
+					get: (k: string) =>
+						k === 'cs_consent'
+							? JSON.stringify({
+									statistics: false,
+									marketing: false,
+									personalization: false,
+									policyVersion,
+									evidenceRef,
+									expiresAt: Date.now() + 86400000
+								})
+							: undefined
+				}
+			}) as never;
+		const decline = (ref: string) =>
+			recordVisitConsent(
+				vid,
+				{
+					adUserDataConsent: 'DENIED',
+					policyVersion,
+					evidenceRef: ref,
+					expiresAt: new Date(Date.now() + 86400000).toISOString()
+				},
+				{ visitorIdentifier: visitor, campaignPageId: pid }
+			);
+		const query = { name: 'lead_marked_eligible' };
+		const won = () => ({
+			...query,
+			externalEventId: 'won:example',
+			occurredAt: new Date().toISOString(),
+			value: 5400,
+			currency: 'EUR',
+			adUserDataConsent: 'GRANTED' as const
+		});
+		const form = async (clickId = 'original') => {
+			const response = await submit(
+				request({
+					fields: { email: 'test@example.org', scope: 'Private notes' },
+					bookingOptIn: clickId
+						? { receipt, kind: 'gclid', clickId, text: bookingConsentText }
+						: undefined
+				})
+			);
+			expect(response.status).toBe(200);
+			const [event] = (
+				await db.select().from(lead_events).where(eq(lead_events.campaign_id, id))
+			).filter((e) => e.event_type === 'form_submitted');
+			return event;
+		};
+		beforeEach(async () => {
+			if (!['localhost', '127.0.0.1'].includes(new URL(process.env.CS_TEST_DATABASE_URL!).hostname))
+				throw Error('Local database required');
+			vi.mocked(ingestConversion).mockClear();
+			slug = 'booking-' + crypto.randomUUID();
+			const [c] = await db
+				.insert(campaigns)
+				.values({
+					name: slug,
+					audience: 'test',
+					format: 'test',
+					topic: 'test',
+					language: 'de',
+					geography: 'AT',
+					status: 'published'
+				})
+				.returning();
+			id = c.id;
+			const [p] = await db
+				.insert(campaign_pages)
+				.values({ campaign_id: id, slug, is_published: true, renderer_type: 'artifact' })
+				.returning();
+			pid = p.id;
+			await db
+				.insert(page_artifacts)
+				.values({
+					campaign_page_id: pid,
+					source_bucket: 'test',
+					source_path: slug,
+					asset_bucket: 'test',
+					asset_prefix: slug,
+					manifest_json: {},
+					content_sha256: 'a'.repeat(64),
+					runtime_version: 'v10'
+				});
+			page.mockResolvedValue({ campaignId: id, campaignPageId: pid, slug, runtimeVersion: 'v10' });
+			await db
+				.insert(campaign_tracking)
+				.values({
+					campaign_id: id,
+					config: {
+						inquiryOptIn: true,
+						mappings: [
+							{
+								event: 'form_submit',
+								channel: 'browser',
+								conversionId: 'AW-840680754',
+								conversionLabel: 'test'
+							}
+						]
+					}
+				});
+			const result = await visit(
+				request({ baselineOnly: true, pageUrl: '/' + slug + '?gclid=original' })
+			);
+			const data = (await result.json()).data;
+			vid = data.visitId;
+			receipt = data.bookingReceipt;
+			expect(receipt).toBeTruthy();
+		});
+		afterEach(async () => {
+			vi.useRealTimers();
+			if (!id) return;
+			await db
+				.delete(conversion_deliveries)
+				.where(
+					inArray(
+						conversion_deliveries.event_id,
+						db
+							.select({ id: tracking_events.id })
+							.from(tracking_events)
+							.where(eq(tracking_events.campaign_id, id))
+					)
+				);
+			for (const t of [tracking_events, lead_events, lead_journeys, campaign_visits])
+				await db.delete(t).where(eq(t.campaign_id, id));
+			await db.delete(campaign_pages).where(eq(campaign_pages.id, pid));
+			await db.delete(campaigns).where(eq(campaigns.id, id));
+		});
+		it('links a cookieless form to the original visit, survives a later visit and sends once on day 89', async () => {
+			const event = await form();
+			expect(event.campaign_visit_id).toBe(vid);
+			const [grant] = await journeyBookingGrants(event.lead_journey_id!);
+			expect(grant.visitId).toBe(vid);
+			expect(grant.expiresAt.getTime() - grant.capturedAt.getTime()).toBe(bookingWindowMs);
+			expect((await journeyClicks(event.lead_journey_id!))?.clicks).toEqual([]);
+			expect(
+				await db.select().from(inquiry_opt_ins).where(eq(inquiry_opt_ins.form_event_id, event.id))
+			).toEqual([]);
+			const [later] = await db
+				.insert(campaign_visits)
+				.values({ campaign_id: id, campaign_page_id: pid, slug })
+				.returning();
+			await db
+				.update(lead_journeys)
+				.set({ last_visit_id: later.id })
+				.where(eq(lead_journeys.id, event.lead_journey_id!));
+			expect((await getVisitTracking(later.id, query))?.readiness.ready).toBe(false);
+			expect(
+				(await getVisitTracking(vid, { name: 'booking_calendar_confirmed' }))?.readiness.ready
+			).toBe(false);
+			expect(
+				(await getVisitTracking(vid, { ...query, occurredAt: grant.capturedAt.toISOString() }))
+					?.readiness.ready
+			).toBe(false);
+			vi.useFakeTimers({ toFake: ['Date'] });
+			vi.setSystemTime(grant.expiresAt.getTime() - 86400000);
+			const tracking = await getVisitTracking(vid, query);
+			expect(tracking).toMatchObject({
+				readiness: { ready: true },
+				consent: { adUserDataConsent: 'DENIED' },
+				bookingAttribution: { formEventId: event.id, journeyId: event.lead_journey_id }
+			});
+			expect(JSON.stringify(tracking)).not.toContain('original');
+			const input = won();
+			const [a, b] = await Promise.all([
+				recordVisitOutcome(vid, input),
+				recordVisitOutcome(vid, input)
+			]);
+			expect(a.id).toBe(b.id);
+			await expect(
+				recordVisitOutcome(vid, {
+					...input,
+					name: 'company_identified',
+					externalEventId: 'second-button'
+				})
+			).rejects.toMatchObject({ status: 409 });
+			expect(a.status).toBe('pending');
+			expect(JSON.stringify(a.request_payload)).not.toContain('original');
+			expect(ingestConversion).not.toHaveBeenCalled();
+			await processConversions([a.id]);
+			expect(ingestConversion).toHaveBeenCalledTimes(1);
+			expect(ingestConversion).toHaveBeenCalledWith({
+				destinations: [
+					{
+						operatingAccount: { accountId: '2354667197', accountType: 'GOOGLE_ADS' },
+						productDestinationId: '7755799338'
+					}
+				],
+				events: [
+					{
+						transactionId: a.event_id,
+						eventSource: 'OTHER',
+						eventTimestamp: input.occurredAt,
+						conversionValue: 5400,
+						currency: 'EUR',
+						adIdentifiers: { gclid: 'original' },
+						consent: { adUserData: 'CONSENT_GRANTED', adPersonalization: 'CONSENT_DENIED' }
+					}
+				]
+			});
+		});
+		it('does not allow the CRM to widen the permission or override an explicit refusal', async () => {
+			await form();
+			const input = won();
+			const denied = await recordVisitOutcome(vid, { ...input, adUserDataConsent: 'DENIED' });
+			expect(denied).toMatchObject({ status: 'blocked', last_error: 'consent_denied' });
+			await db
+				.update(campaign_tracking)
+				.set({
+					config: {
+						inquiryOptIn: true,
+						mappings: [
+							{
+								channel: 'offline',
+								event: query.name,
+								customerId: '2354667197',
+								conversionActionId: '7966881538'
+							}
+						]
+					}
+				})
+				.where(eq(campaign_tracking.campaign_id, id));
+			expect((await getVisitTracking(vid, query))?.readiness.ready).toBe(false);
+		});
+		it.each(['', 'forged'])(
+			'preserves lead but refuses absent or substituted click "%s"',
+			async (click) => {
+				const event = await form(click);
+				expect(await journeyBookingGrants(event.lead_journey_id!)).toEqual([]);
+				expect((await getVisitTracking(vid, query))?.readiness.ready).toBe(false);
+			}
+		);
+		it('withdraws a queued booking on a new denial, not a replay of the initial denial', async () => {
+			await db
+				.update(campaign_visits)
+				.set({ ip_hash_or_session_identifier: visitor })
+				.where(eq(campaign_visits.id, vid));
+			await decline(evidenceRef);
+			await form();
+			await decline(evidenceRef);
+			const delivery = await recordVisitOutcome(vid, won());
+			expect(delivery.status).toBe('pending');
+			await decline('cs:' + crypto.randomUUID());
+			await processConversions([delivery.id]);
+			expect(ingestConversion).not.toHaveBeenCalled();
+			expect((await getVisitTracking(vid, query))?.deliveries[0].status).toBe('blocked');
+		});
+		it('rejects expired queued evidence at the 90-day boundary and purges it', async () => {
+			await form();
+			const [g] = await db.select().from(grants).where(eq(grants.campaign_visit_id, vid));
+			const delivery = await recordVisitOutcome(vid, won());
+			vi.useFakeTimers({ toFake: ['Date'] });
+			vi.setSystemTime(g.expires_at);
+			expect((await getVisitTracking(vid, query))?.readiness.ready).toBe(false);
+			await processConversions([delivery.id]);
+			expect(ingestConversion).not.toHaveBeenCalled();
+			await purgeExpiredFormConsentEvidence();
+			expect(await db.select().from(grants).where(eq(grants.campaign_visit_id, vid))).toEqual([]);
+		});
+	}
+);

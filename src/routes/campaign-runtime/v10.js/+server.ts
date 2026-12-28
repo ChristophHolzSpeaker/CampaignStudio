@@ -1,6 +1,6 @@
 import { startEmailAttribution } from '$lib/tracking/email-browser';
 import { consentRuntimeV10Source } from '$lib/artifacts/consent-runtime-v10';
-import { inquiryConsentText } from '$lib/tracking/contract';
+import { bookingConsentText } from '$lib/tracking/contract';
 import { dev } from '$app/environment';
 import type { RequestHandler } from './$types';
 
@@ -19,6 +19,7 @@ const runtimeSource = String.raw`(() => {
     if (!response.ok) throw Object.assign(new Error('Campaign Studio request failed'),{status:response.status});
     return response.status === 204 ? null : response.json();
   };
+  const landingSearch=location.search;
   let visitId = null;
   let startedAt = null;
   const startEmailAttribution = ${startEmailAttribution.toString()};
@@ -77,13 +78,14 @@ const runtimeSource = String.raw`(() => {
   };
   const sectionOf = el => el.closest('[data-cs-section]')?.getAttribute('data-cs-section') || el.getAttribute('data-cs-cta-section');
   const actionOf = el => el.getAttribute('data-cs-track') || el.getAttribute('data-cs-cta-key') || identifier(el.id);
-  const optIns=new WeakMap();
+  const optIns=new Map();
+  let readBookingChoice=()=>undefined;
   const setupInquiryOptIn=()=>{
-    if (!trackingConfig.inquiryOptIn || trackingConfig.mappings?.some(m=>m.event==='form_submit')) return;
-    const params=new URLSearchParams(location.search);
+    if (!trackingConfig.bookingOptIn) return;
+    const params=new URLSearchParams(landingSearch);
     const kind=['gclid','gbraid','wbraid'].find(k=>/^[A-Za-z0-9_.~-]{1,512}$/.test(params.get(k)||''));
     if (!kind) return;
-    const text=${JSON.stringify(inquiryConsentText)};
+    const text=${JSON.stringify(bookingConsentText)};
     document.querySelectorAll('form[data-cs-form="lead-intake"]').forEach(form=>{
       const submit=form.querySelector('[type="submit"]');
       if (!submit) return;
@@ -94,8 +96,20 @@ const runtimeSource = String.raw`(() => {
       box.autocomplete='off';
       label.append(box,document.createTextNode(' '+text));
       submit.before(label);
-      optIns.set(form,()=>box.checked ? {text,kind,clickId:params.get(kind)} : undefined);
+      optIns.set(form,{label,box});
     });
+    refreshBookingChoice=()=>{
+      const hidden=!bookingProof || choice?.marketing===true;
+      for(const {label,box} of optIns.values()){
+        label.hidden=hidden;
+        label.style.display=hidden?'none':'';
+        box.disabled=hidden;
+        if(hidden)box.checked=false;
+      }
+    };
+    refreshBookingChoice();
+    readBookingChoice=form=>optIns.get(form)?.box.checked && bookingProof && Date.now()<proofDeadline && !choice?.marketing
+      ? {text,kind,clickId:params.get(kind),receipt:bookingProof} : undefined;
   };
   if (!context.preview) {
     let trackingTimeout;
@@ -188,7 +202,7 @@ const runtimeSource = String.raw`(() => {
         const submittedChoice=choice?.evidenceRef;
         const canLinkAtSubmission = statisticsAllowed() || choice?.marketing === true;
         const attributionVisit = canLinkAtSubmission ? ensureVisit().catch(() => null) : null;
-        const result = await post(context.endpoints.leadIntake, { campaignPageId: context.campaignPageId, formKey: form.getAttribute('data-cs-form-key') || undefined, fields: data, inquiryOptIn:optIns.get(form)?.() });
+        const result = await post(context.endpoints.leadIntake, { campaignPageId: context.campaignPageId, formKey: form.getAttribute('data-cs-form-key') || undefined, fields: data, bookingOptIn:readBookingChoice(form) });
         if (attributionVisit && result?.data?.attributionReceipt) {
           attributionVisit.then(async id => {
             await consentSequence;

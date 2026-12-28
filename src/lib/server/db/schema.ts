@@ -630,6 +630,27 @@ export const lead_events = pgTable(
 	})
 );
 
+export const booking_attribution_grants = pgTable(
+	'booking_attribution_grants',
+	{
+		form_event_id: uuid('form_event_id')
+			.primaryKey()
+			.references(() => lead_events.id, { onDelete: 'cascade' }),
+		campaign_visit_id: integer('campaign_visit_id')
+			.notNull()
+			.unique()
+			.references(() => campaign_visits.id, { onDelete: 'cascade' }),
+		consent_text: text('consent_text').notNull(),
+		policy_version: text('policy_version').notNull(),
+		evidence_ref: text('evidence_ref'),
+		click_kind: text('click_kind').notNull(),
+		click_id: text('click_id').notNull(),
+		observed_at: timestamp('observed_at', { withTimezone: true }).notNull().defaultNow(),
+		expires_at: timestamp('expires_at', { withTimezone: true }).notNull()
+	},
+	(t) => [index('booking_grants_expiry_idx').on(t.expires_at)]
+).enableRLS();
+
 // A minimal, time-limited snapshot of an explicit browser-reported Marketing choice.
 // Missing rows mean unknown, not denial; this is not an authorization for advertising.
 export const inquiry_opt_ins = pgTable(

@@ -7,6 +7,7 @@ import {
 	campaign_visits,
 	lead_events
 } from '$lib/server/db/schema';
+import { journeyBookingGrants } from '$lib/server/tracking/booking-attribution';
 import { latestFormConsentEvidence } from '$lib/server/tracking/form-consent-evidence';
 import { journeyClicks } from '$lib/server/tracking/attribution';
 import { deliveryView } from '$lib/server/tracking/outcomes';
@@ -91,6 +92,7 @@ export const GET: RequestHandler = async ({ request, params, url }) => {
 	return reply({
 		ok: true,
 		data: {
+			bookingAttributions: await journeyBookingGrants(params.id),
 			consentAtLatestSubmission,
 			consentEvidenceStatus,
 			clicks: result.clicks.map((c) => ({

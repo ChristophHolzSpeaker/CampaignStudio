@@ -1,5 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ journey: vi.fn(), consent: vi.fn(), select: vi.fn() }));
+vi.mock('$lib/server/tracking/booking-attribution', () => ({
+	journeyBookingGrants: async () => []
+}));
 vi.mock('$lib/server/tracking/attribution', () => ({ journeyClicks: mocks.journey }));
 vi.mock('$lib/server/tracking/form-consent-evidence', () => ({
 	latestFormConsentEvidence: mocks.consent

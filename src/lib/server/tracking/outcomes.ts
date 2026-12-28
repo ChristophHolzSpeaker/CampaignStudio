@@ -1,3 +1,4 @@
+import { manualBookingMapping, bookingGrant } from './booking-attribution';
 import { effectiveVisitConsent, visitConsentPolicy } from './consent-policy';
 import { journeyConsent } from './journey-consent';
 import { createHash } from 'node:crypto';
@@ -51,11 +52,8 @@ async function recordScopedOutcome(
 		return existing;
 	}
 	const eventId = crypto.randomUUID();
-	const { campaignId, pageId, click, consentSource, blocked, payload } = await prepareOutcome(
-		scope,
-		input,
-		eventId
-	);
+	const { campaignId, pageId, click, consentSource, blocked, payload, bookingFormId } =
+		await prepareOutcome(scope, input, eventId);
 
 	return db.transaction(async (tx) => {
 		// Serialize only this business event so concurrent retries cannot create orphan events.
@@ -70,6 +68,24 @@ async function recordScopedOutcome(
 				throw new OutcomeError(409, 'externalEventId already used with different data');
 			return duplicate;
 		}
+		// Both CRM buttons target the same manual action. Serialize on the
+		// permission as well as the retry key, even for different external IDs.
+		if (bookingFormId && !blocked) {
+			await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${bookingFormId},1))`);
+			const [prior] = await tx
+				.select({ id: conversion_deliveries.id })
+				.from(tracking_events)
+				.innerJoin(conversion_deliveries, eq(conversion_deliveries.event_id, tracking_events.id))
+				.where(
+					and(
+						eq(tracking_events.campaign_visit_id, scope.visitId!),
+						sql`${tracking_events.payload}->>'bookingFormId' = ${bookingFormId}`,
+						sql`${conversion_deliveries.status} <> 'blocked'`
+					)
+				)
+				.limit(1);
+			if (prior) throw new OutcomeError(409, 'This inquiry already has a manual booking delivery');
+		}
 		await tx.insert(tracking_events).values({
 			id: eventId,
 			campaign_id: campaignId,
@@ -79,7 +95,9 @@ async function recordScopedOutcome(
 			event_name: input.name,
 			source,
 			action: input.action,
-			payload: consentSource ? { ...input, consentSource } : input,
+			payload: consentSource
+				? { ...input, consentSource, ...(bookingFormId ? { bookingFormId } : {}) }
+				: input,
 			occurred_at: new Date(input.occurredAt)
 		});
 		const [delivery] = await tx
@@ -175,7 +193,55 @@ export async function processConversions(deliveryIds?: string[]) {
 						processed++;
 						return;
 					}
-					if (event?.campaign_visit_id && !event.lead_journey_id) {
+					let requestPayload = row.request_payload;
+					const evidence = event?.payload as
+						| { bookingFormId?: string; consentSource?: string }
+						| undefined;
+					if (evidence?.consentSource === 'manual_booking') {
+						const config = await getTrackingConfig(event.campaign_id);
+						const mapping = findMapping(
+							config,
+							'offline',
+							event.event_name,
+							event.action ?? undefined
+						);
+						const proof = event.campaign_visit_id
+							? await bookingGrant(event.campaign_visit_id, event.occurred_at, config)
+							: null;
+						const original = row.request_payload as {
+							destinations: Array<{
+								productDestinationId: string;
+								operatingAccount: { accountId: string };
+							}>;
+							events: Array<{ consent: { adUserData: string } }>;
+						};
+						const target = original.destinations[0];
+						if (
+							!proof ||
+							proof.grant.form_event_id !== evidence.bookingFormId ||
+							event.source !== 'crm' ||
+							!manualBookingMapping(event.event_name, mapping) ||
+							target.productDestinationId !== mapping?.conversionActionId ||
+							target.operatingAccount.accountId !== mapping?.customerId ||
+							original.events[0].consent.adUserData !== 'CONSENT_GRANTED'
+						) {
+							await db
+								.update(conversion_deliveries)
+								.set({ status: 'blocked', last_error: 'consent_denied', updated_at: new Date() })
+								.where(eq(conversion_deliveries.id, row.id));
+							processed++;
+							return;
+						}
+						requestPayload = {
+							...original,
+							events: [
+								{
+									...original.events[0],
+									adIdentifiers: { [proof.grant.click_kind]: proof.grant.click_id }
+								}
+							]
+						};
+					} else if (event?.campaign_visit_id && !event.lead_journey_id) {
 						const [consent] = await db
 							.select()
 							.from(visit_ad_consent)
@@ -194,7 +260,7 @@ export async function processConversions(deliveryIds?: string[]) {
 							return;
 						}
 					}
-					const requestId = await ingestConversion(row.request_payload);
+					const requestId = await ingestConversion(requestPayload);
 					await db
 						.update(conversion_deliveries)
 						.set({
@@ -240,9 +306,10 @@ async function prepareOutcome(
 	let campaignId: number;
 	let pageId: number | undefined;
 	let mapping: ReturnType<typeof findMapping>;
-	let click: typeof ad_clicks.$inferSelect | undefined;
+	let click: Pick<typeof ad_clicks.$inferSelect, 'click_id' | 'kind' | 'captured_at'> | undefined;
+	let bookingFormId: string | undefined;
 	let blocked: string | null = null;
-	let consentSource: 'visitor_record' | 'owner_default' | undefined;
+	let consentSource: 'visitor_record' | 'owner_default' | 'manual_booking' | undefined;
 	if (scope.visitId !== undefined) {
 		const result = await visitReadiness(scope.visitId, {
 			name: input.name,
@@ -262,11 +329,12 @@ async function prepareOutcome(
 			blocked = reasons.includes('consent_denied')
 				? 'consent_denied'
 				: (reasons.find((reason) => blockers.includes(reason)) ?? null);
-		consentSource = result.effectiveConsent.source;
+		bookingFormId = result.booking?.grant.form_event_id;
+		consentSource = bookingFormId ? 'manual_booking' : result.effectiveConsent.source;
 		campaignId = result.visit.campaign_id;
 		pageId = result.visit.campaign_page_id ?? undefined;
 		mapping = result.mapping;
-		click = result.clicks[0];
+		click = result.click;
 	} else {
 		const attribution = await journeyClicks(scope.journeyId, new Date(input.occurredAt));
 		if (!attribution) throw new OutcomeError(404, 'Journey not found');
@@ -309,8 +377,10 @@ async function prepareOutcome(
 				transactionId: eventId,
 				eventSource: 'OTHER',
 				eventTimestamp: input.occurredAt,
-				...(click ? { adIdentifiers: { [click.kind]: click.click_id } } : {}),
+				// Never duplicate the short-lived click in durable delivery history.
+				...(click && !bookingFormId ? { adIdentifiers: { [click.kind]: click.click_id } } : {}),
 				consent: {
+					...(bookingFormId ? { adPersonalization: 'CONSENT_DENIED' } : {}),
 					adUserData:
 						input.adUserDataConsent === 'GRANTED' && blocked !== 'consent_denied'
 							? 'CONSENT_GRANTED'
@@ -325,7 +395,7 @@ async function prepareOutcome(
 			}
 		]
 	};
-	return { campaignId, pageId, click, consentSource, blocked, payload };
+	return { campaignId, pageId, click, consentSource, blocked, payload, bookingFormId };
 }
 
 export async function refreshBlockedOutcome(id: string) {
@@ -339,7 +409,7 @@ export async function refreshBlockedOutcome(id: string) {
 		if (!row || row.delivery.status !== 'blocked' || row.delivery.google_request_id)
 			throw new OutcomeError(409, 'Only never-uploaded blocked deliveries can refresh eligibility');
 		const stored = row.event.payload as Record<string, unknown>;
-		const { consentSource: _consentSource, ...originalInput } = stored;
+		const { consentSource: _consentSource, bookingFormId, ...originalInput } = stored;
 		const input = outcomeSchema.parse(originalInput);
 		const scope = row.event.lead_journey_id
 			? { journeyId: row.event.lead_journey_id }
@@ -348,6 +418,8 @@ export async function refreshBlockedOutcome(id: string) {
 				: null;
 		if (!scope) throw new OutcomeError(409, 'Delivery has no attribution scope');
 		const prepared = await prepareOutcome(scope, input, row.event.id);
+		if (bookingFormId || prepared.bookingFormId)
+			throw new OutcomeError(409, 'A blocked booking requires a new explicit decision');
 		const original = row.delivery.request_payload as {
 			destinations: unknown[];
 			events: Array<Record<string, unknown>>;

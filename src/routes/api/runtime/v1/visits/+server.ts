@@ -1,5 +1,9 @@
 import { OutcomeError } from '$lib/server/tracking/errors';
-import { createVisitReceipt, verifyVisitReceipt } from '$lib/server/attribution/visit-receipt';
+import {
+	bookingReceipt,
+	createVisitReceipt,
+	verifyVisitReceipt
+} from '$lib/server/attribution/visit-receipt';
 import { getTrackingConfig } from '$lib/server/tracking/config';
 import { browserStatisticsAllowed, readBrowserConsent } from '$lib/server/tracking/browser-consent';
 import { json } from '@sveltejs/kit';
@@ -94,7 +98,18 @@ export const POST: RequestHandler = async ({ request, url, cookies }) => {
 			data: {
 				...result,
 				...(baseline && result.visitId
-					? { visitReceipt: createVisitReceipt(result.visitId, page.campaignPageId) }
+					? {
+							visitReceipt: createVisitReceipt(result.visitId, page.campaignPageId),
+							...(page.runtimeVersion === 'v10'
+								? {
+										bookingReceipt: bookingReceipt(
+											result.visitId,
+											page.campaignPageId,
+											pageUrl.searchParams
+										)
+									}
+								: {})
+						}
 					: {})
 			}
 		},

@@ -139,6 +139,17 @@ Offline attribution selects the most recent captured Google click linked to that
 
 Delivery states: `pending`, `processing` (leased worker), `accepted` (Google request ID received), `delivered` (Google ingestion diagnostics SUCCESS), `failed`, `blocked`. Delivered does not guarantee Google matched an ad click or counted it in bidding. `lastError` exposes a safe diagnostic code; Google request IDs support further inspection in Google diagnostics. No raw OAuth responses or CRM personal fields enter public diagnostics. Browser conversions are not automatically resent offline; use different business outcomes/actions to avoid double counting.
 
+### Reporting a confirmed engagement after a form opt-in
+
+Enable `inquiryOptIn` for the campaign after migration 054 and the v10 update. Verify the click-through conversion window for Google Ads action `7755799338` in account `2354667197` is 90 days. The unchecked booking option appears for eligible ad landings without marketing consent while the initial page proof is fresh (29 minutes). The visitor must submit on that page. The grant expires 90 days after landing. Google measures from the original click, which may be earlier. Submit promptly and allow for the 15-minute processing interval and retries.
+
+1. On the CRM server read `GET /api/public/v1/lead-journeys/{id}/tracking`. Match the inquiry by `formEventId` in `bookingAttributions` and retain its `visitId`. A later visit can belong to a different click.
+2. Check `GET /api/public/v1/campaign-visits/{id}/tracking?name=lead_marked_eligible` for this visit. Check `readiness.ready`, `bookingAttribution.scope` (`manual_booking`), the form ID and expiry. General consent can remain denied. Check prior deliveries before enabling the button.
+3. Only when the engagement is won, use the visit POST below with `lead_marked_eligible`, the actual booking time and a stable opaque external event ID. Both manual names select the same destination. Choose one, once. Never use the checkbox for automatic qualification, a calendar appointment or a journey-wide upload.
+4. Poll `GET /api/public/v1/conversion-deliveries/{id}` and check Ads diagnostics. The processor rechecks permission before sending. A later explicit denial from the same linked browser revokes the grant. For a withdrawal without that browser, the database operator can delete the matching `booking_attribution_grants` row by verified form event ID before processing. Deletion cannot recall an already submitted conversion.
+
+Older inquiry-only consents do not confer booking permission. The booking path needs no new GTM tag or inquiry processor configuration.
+
 ### Manual outcomes for an exact visit (including anonymous visits)
 
 A lead journey is not required. The dashboard must retain the numeric `campaign_visits.id` behind each company row; an `ad_clicks.id`, cookie identifier, company ID or IP is not a visit ID. Company recognition is display context for a human decision only, never an attribution join or automatic qualification trigger.

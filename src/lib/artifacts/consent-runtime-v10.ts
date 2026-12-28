@@ -55,11 +55,17 @@ export const consentRuntimeV10Source = String.raw`
     googleScript.src='https://www.googletagmanager.com/gtm.js?id='+trackingConfig.gtmContainerId;
     document.head.appendChild(googleScript);
   };
+  let bookingProof = null;
+  // Stop offering the checkbox shortly before the server's 30-minute proof expires.
+  const proofDeadline = Date.now() + 29 * 60000;
+  let refreshBookingChoice = () => {};
   let baselineReceipt = null;
   let attributionVisitReceipt = null;
   const baselineVisitPromise = context.preview ? Promise.resolve(null) : post(context.endpoints.visits,{
     campaignPageId:context.campaignPageId,pageUrl:location.pathname+location.search,baselineOnly:true
-  }).then(result=>{baselineReceipt=result?.data?.visitReceipt || null;attributionVisitReceipt=baselineReceipt;return result?.data?.visitId || null;}).catch(()=>null);
+  }).then(result=>{bookingProof=result?.data?.bookingReceipt || null;
+    if(bookingProof)setTimeout(()=>{bookingProof=null;refreshBookingChoice();},Math.max(0,proofDeadline-Date.now()));
+    refreshBookingChoice();baselineReceipt=result?.data?.visitReceipt || null;attributionVisitReceipt=baselineReceipt;return result?.data?.visitId || null;}).catch(()=>null);
   let visitPromise = null;
   let measuredVisit = false;
   let advertisingVisit = false;
@@ -102,6 +108,7 @@ export const consentRuntimeV10Source = String.raw`
   const applyChoice = (selected, remember) => {
     const previouslyMeasured=statisticsAllowed();
     choice=selected;
+    refreshBookingChoice();
     if(!context.preview){
       updateGoogleConsent({ad_storage:selected.marketing?'granted':'denied',analytics_storage:selected.statistics?'granted':'denied',
         ad_user_data:selected.marketing?'granted':'denied',ad_personalization:selected.personalization?'granted':'denied'});

@@ -13,6 +13,7 @@ export type LeadIntakeServiceInput = {
 	campaignId: number;
 	campaignPageId: number | null;
 	visitorIdentifier: string | null;
+	verifiedVisitId?: number;
 	pageSlug: string | null;
 	pagePath: string;
 	surface: string;
@@ -68,14 +69,16 @@ export async function submitLeadIntake(
 	}
 	const intentApproved = intentDecision ? isLeadBookingIntentApproved(intentDecision) : false;
 	const now = new Date();
-	const campaignVisitId = input.campaignPageId
-		? await resolveCampaignVisitId({
-				campaignId: input.campaignId,
-				campaignPageId: input.campaignPageId,
-				visitorIdentifier: input.visitorIdentifier,
-				observedAt: now
-			})
-		: null;
+	const campaignVisitId =
+		input.verifiedVisitId ??
+		(input.campaignPageId
+			? await resolveCampaignVisitId({
+					campaignId: input.campaignId,
+					campaignPageId: input.campaignPageId,
+					visitorIdentifier: input.visitorIdentifier,
+					observedAt: now
+				})
+			: null);
 	const { journey, created } = await findOrCreateLeadJourneyFromInquiry({
 		campaignId: input.campaignId,
 		campaignPageId: input.campaignPageId,
