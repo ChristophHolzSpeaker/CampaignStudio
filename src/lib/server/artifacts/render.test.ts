@@ -103,6 +103,23 @@ describe('artifact response security headers', () => {
 			'unsafe-inline'
 		);
 	});
+	it('allows the Analytics host only for connections on published tagged pages', () => {
+		const host = 'https://analytics.google.com';
+		const policy = (runtimeVersion: string, preview = false) =>
+			new Headers(
+				artifactResponseHeaders({ ...page, runtimeVersion }, preview, 'https://assets.example.com')
+			).get('content-security-policy')!;
+		for (const version of ['v5', 'v6', 'v7', 'v8', 'v9', 'v10']) {
+			const directives = policy(version)
+				.split(';')
+				.map((d) => d.trim().split(/\s+/));
+			expect(directives.filter((d) => d.includes(host)).map(([name]) => name)).toEqual([
+				'connect-src'
+			]);
+			expect(policy(version, true)).not.toContain(host);
+		}
+		expect(policy('v4')).not.toContain(host);
+	});
 	it('allows the configured asset origin without opening all HTTP origins', () => {
 		const headers = new Headers(artifactResponseHeaders(page, false, 'http://127.0.0.1:54321'));
 		const policy = headers.get('content-security-policy');
@@ -155,7 +172,7 @@ describe('artifact response security headers', () => {
 		expect(live).toEqual(injectArtifactRuntime(html, v10, false, true));
 		expect(live).toContain('<body>3');
 		expect(live).toContain('id="cs-consent" hidden');
-		expect(live).toContain('v10.js?revision=edge-1');
+		expect(live).toContain('v10.js?revision=edge-2');
 		const headers = new Headers(artifactResponseHeaders(v10, false, 'https://assets.example.com'));
 		expect(headers.get('vercel-cache-tag')).toBe('artifact-campaign-12');
 		expect(headers.get('vercel-cdn-cache-control')).toContain('s-maxage=60');

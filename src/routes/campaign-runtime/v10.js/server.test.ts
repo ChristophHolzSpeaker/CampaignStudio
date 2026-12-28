@@ -782,6 +782,29 @@ describe('runtime v10 consent', () => {
 		});
 		expect(app.signals()).toMatchObject({ analytics_storage: 'denied' });
 	});
+	it.each(['advanced', 'basic'] as const)(
+		'sends one page view per destination across acceptance in %s mode',
+		async (mode) => {
+			const app = await mount({ settings: { mode } });
+			const views = () => app.layer().filter((e) => e.cs_event_name === 'page_view');
+			expect(views()).toHaveLength(mode === 'advanced' ? 1 : 0);
+			await app.click('[data-cs-consent-accept]');
+			expect(views()).toHaveLength(1);
+			app.win.dispatchEvent(new app.win.Event('pagehide'));
+			await app.settle();
+			const events = app
+				.posts('/api/runtime/v1/events')
+				.flatMap((batch) => batch.events as { name: string }[]);
+			expect(events.filter((e) => e.name === 'page_view')).toHaveLength(1);
+		}
+	);
+	it('delivers one page view when acceptance precedes GTM loading', async () => {
+		const app = await mount({ settings: { mode: 'advanced' }, deferPaint: true });
+		await app.click('[data-cs-consent-accept]');
+		app.frame();
+		app.frame();
+		expect(app.layer().filter((e) => e.cs_event_name === 'page_view')).toHaveLength(1);
+	});
 	it('supports advanced cookieless tags without enabling Campaign Studio statistics', async () => {
 		const app = await mount({ settings: { mode: 'advanced' } });
 		expect(app.order).toContain('script');
