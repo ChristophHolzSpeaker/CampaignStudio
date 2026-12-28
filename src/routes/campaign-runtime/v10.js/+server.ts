@@ -20,6 +20,14 @@ const runtimeSource = String.raw`(() => {
     return response.status === 204 ? null : response.json();
   };
   const landingSearch=location.search;
+  // Preserve only shared numeric campaign and creative labels from this document.
+  const landingLabels=(()=>{
+    const p=new URLSearchParams(landingSearch);
+    const read=key=>p.getAll(key).length===1 && /^[1-9][0-9]{0,19}$/.test(p.get(key))?p.get(key):null;
+    return p.get('utm_source')==='google' && p.get('utm_medium')==='cpc'
+      ? {campaign:read('utm_campaign'),creative:read('utm_content')}
+      : {campaign:null,creative:null};
+  })();
   let visitId = null;
   let startedAt = null;
   const startEmailAttribution = ${startEmailAttribution.toString()};
@@ -202,7 +210,7 @@ const runtimeSource = String.raw`(() => {
         const submittedChoice=choice?.evidenceRef;
         const canLinkAtSubmission = statisticsAllowed() || choice?.marketing === true;
         const attributionVisit = canLinkAtSubmission ? ensureVisit().catch(() => null) : null;
-        const result = await post(context.endpoints.leadIntake, { campaignPageId: context.campaignPageId, formKey: form.getAttribute('data-cs-form-key') || undefined, fields: data, bookingOptIn:readBookingChoice(form) });
+        const result = await post(context.endpoints.leadIntake, { campaignPageId: context.campaignPageId, formKey: form.getAttribute('data-cs-form-key') || undefined, fields: data, landingLabels, bookingOptIn:readBookingChoice(form) });
         if (attributionVisit && result?.data?.attributionReceipt) {
           attributionVisit.then(async id => {
             await consentSequence;

@@ -1,3 +1,4 @@
+import type { InquirySource } from '$lib/server/attribution/inquiry-source';
 import { normalizeEmailAddress } from '$lib/server/attribution/email';
 import { logLeadEvent } from '$lib/server/attribution/lead-events';
 import { findOrCreateLeadJourneyFromInquiry } from '$lib/server/attribution/lead-journeys';
@@ -14,6 +15,7 @@ export type LeadIntakeServiceInput = {
 	campaignPageId: number | null;
 	visitorIdentifier: string | null;
 	verifiedVisitId?: number;
+	inquirySource?: InquirySource;
 	pageSlug: string | null;
 	pagePath: string;
 	surface: string;
@@ -110,6 +112,7 @@ export async function submitLeadIntake(
 		anonymousId: input.visitorIdentifier,
 		cta: input.cta,
 		eventPayload: {
+			...(input.inquirySource ? { inquirySource: input.inquirySource } : {}),
 			attribution: {
 				page_path: input.pagePath,
 				page_slug: input.pageSlug,

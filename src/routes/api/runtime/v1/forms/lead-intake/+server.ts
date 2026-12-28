@@ -1,3 +1,4 @@
+import { inquirySource, landingLabels } from '$lib/server/attribution/inquiry-source';
 import { json } from '@sveltejs/kit';
 import { createFormAttributionReceipt } from '$lib/server/attribution/form-attribution-receipt';
 import { getTrackingConfig } from '$lib/server/tracking/config';
@@ -24,6 +25,7 @@ import type { RequestHandler } from './$types';
 const schema = z.object({
 	campaignPageId: z.number().int().positive(),
 	formKey: z.string().trim().max(120).optional(),
+	landingLabels: landingLabels.optional().catch(undefined),
 	bookingOptIn: bookingOptInSchema.optional().catch(undefined),
 	inquiryOptIn: inquiryOptInSchema.optional().catch(undefined),
 	fields: bookingIntakeSchema
@@ -60,6 +62,7 @@ export const POST: RequestHandler = async ({ request, url, cookies }) => {
 		const bookingVisitId = policy?.inquiryOptIn && !decision?.marketing ? verified : null;
 		const result = await submitLeadIntake({
 			...(bookingVisitId ? { verifiedVisitId: bookingVisitId } : {}),
+			inquirySource: inquirySource(page, parsed.data.landingLabels, request),
 			intake: parsed.data.fields,
 			campaignId: page.campaignId,
 			campaignPageId: page.campaignPageId,

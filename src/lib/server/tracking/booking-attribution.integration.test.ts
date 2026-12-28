@@ -53,6 +53,7 @@ import { getVisitTracking, recordVisitConsent } from './visits';
 import { processConversions, recordVisitOutcome } from './outcomes';
 import { ingestConversion } from './google';
 import { journeyBookingGrants, bookingWindowMs } from './booking-attribution';
+import { recordWin, localDay, journeyInquiries, revenueBySource } from '../leads/revenue';
 import { journeyClicks } from './attribution';
 import { purgeExpiredFormConsentEvidence } from './form-consent-evidence';
 
@@ -142,35 +143,37 @@ describe.runIf(Boolean(process.env.CS_TEST_DATABASE_URL))(
 				.values({ campaign_id: id, slug, is_published: true, renderer_type: 'artifact' })
 				.returning();
 			pid = p.id;
-			await db
-				.insert(page_artifacts)
-				.values({
-					campaign_page_id: pid,
-					source_bucket: 'test',
-					source_path: slug,
-					asset_bucket: 'test',
-					asset_prefix: slug,
-					manifest_json: {},
-					content_sha256: 'a'.repeat(64),
-					runtime_version: 'v10'
-				});
-			page.mockResolvedValue({ campaignId: id, campaignPageId: pid, slug, runtimeVersion: 'v10' });
-			await db
-				.insert(campaign_tracking)
-				.values({
-					campaign_id: id,
-					config: {
-						inquiryOptIn: true,
-						mappings: [
-							{
-								event: 'form_submit',
-								channel: 'browser',
-								conversionId: 'AW-840680754',
-								conversionLabel: 'test'
-							}
-						]
-					}
-				});
+			await db.insert(page_artifacts).values({
+				campaign_page_id: pid,
+				source_bucket: 'test',
+				source_path: slug,
+				asset_bucket: 'test',
+				asset_prefix: slug,
+				manifest_json: {},
+				content_sha256: 'a'.repeat(64),
+				runtime_version: 'v10'
+			});
+			page.mockResolvedValue({
+				versionNumber: 1,
+				campaignId: id,
+				campaignPageId: pid,
+				slug,
+				runtimeVersion: 'v10'
+			});
+			await db.insert(campaign_tracking).values({
+				campaign_id: id,
+				config: {
+					inquiryOptIn: true,
+					mappings: [
+						{
+							event: 'form_submit',
+							channel: 'browser',
+							conversionId: 'AW-840680754',
+							conversionLabel: 'test'
+						}
+					]
+				}
+			});
 			const result = await visit(
 				request({ baselineOnly: true, pageUrl: '/' + slug + '?gclid=original' })
 			);
@@ -197,6 +200,93 @@ describe.runIf(Boolean(process.env.CS_TEST_DATABASE_URL))(
 				await db.delete(t).where(eq(t.campaign_id, id));
 			await db.delete(campaign_pages).where(eq(campaign_pages.id, pid));
 			await db.delete(campaigns).where(eq(campaigns.id, id));
+		});
+		it('preserves the first inquiry through a second landing and credits exactly one won engagement without an Ads upload', async () => {
+			const campaign = String(pid);
+			const send = async (creative: string) =>
+				submit(
+					request({
+						fields: { email: 'internal@example.org', scope: 'Keynote request' },
+						landingLabels: { campaign, creative }
+					})
+				);
+			expect((await send('101')).status).toBe(200);
+			const [journey] = await db
+				.select()
+				.from(lead_journeys)
+				.where(eq(lead_journeys.campaign_id, id));
+			const [first] = await journeyInquiries(journey.id);
+			expect(first.source).toEqual({
+				campaignId: id,
+				pageId: pid,
+				version: 1,
+				slug,
+				campaign,
+				creative: '101',
+				evidence: 'landing'
+			});
+			await db.update(campaign_pages).set({ version_number: 2 }).where(eq(campaign_pages.id, pid));
+			page.mockResolvedValue({
+				versionNumber: 2,
+				campaignId: id,
+				campaignPageId: pid,
+				slug,
+				runtimeVersion: 'v10'
+			});
+			expect((await send('202')).status).toBe(200);
+			const inquiries = await journeyInquiries(journey.id);
+			expect(inquiries).toHaveLength(2);
+			const second = inquiries.find((i) => i.id !== first.id)!;
+			expect(second.source).toMatchObject({ version: 2, creative: '202' });
+			const operator = crypto.randomUUID();
+			const sale = {
+				journeyId: journey.id,
+				formId: first.id,
+				amount: '12000,39',
+				wonOn: localDay()
+			};
+			expect(await recordWin({ ...sale, formId: crypto.randomUUID() }, operator)).toBe('missing');
+			expect(await recordWin({ ...sale, amount: '0' }, operator)).toBe('invalid');
+			expect(await recordWin({ ...sale, wonOn: '2000-01-01' }, operator)).toBe('date');
+			expect(await recordWin({ ...sale, wonOn: '2099-01-01' }, operator)).toBe('date');
+			expect(await Promise.all([recordWin(sale, operator), recordWin(sale, operator)])).toEqual([
+				'saved',
+				'saved'
+			]);
+			expect(await recordWin({ ...sale, formId: second.id }, operator)).toBe('conflict');
+			const report = (await revenueBySource()).filter((row) => row.studio === String(id));
+			expect(report).toMatchObject([
+				{ campaign, creative: '101', version: '1', inquiries: 1, won: 1, cents: 1200039 },
+				{ campaign, creative: '202', version: '2', inquiries: 1, won: 0, cents: 0 }
+			]);
+			expect((await journeyInquiries(journey.id)).find((i) => i.id === first.id)?.amountCents).toBe(
+				1200039
+			);
+			expect(
+				(await db.select().from(lead_journeys).where(eq(lead_journeys.id, journey.id)))[0]
+					.current_stage
+			).toBe('won');
+			expect(await journeyBookingGrants(journey.id)).toEqual([]);
+			expect(
+				await db.select().from(tracking_events).where(eq(tracking_events.campaign_id, id))
+			).toEqual([]);
+			expect(ingestConversion).not.toHaveBeenCalled();
+		});
+		it('keeps a win without usable ad metadata visible as unknown', async () => {
+			const event = await form('');
+			const journeyId = event.lead_journey_id!;
+			expect(
+				await recordWin(
+					{ journeyId, formId: event.id, amount: '99.95', wonOn: localDay() },
+					crypto.randomUUID()
+				)
+			).toBe('saved');
+			expect((await revenueBySource()).find((r) => r.studio === String(id))).toMatchObject({
+				campaign: null,
+				creative: null,
+				won: 1,
+				cents: 9995
+			});
 		});
 		it('links a cookieless form to the original visit, survives a later visit and sends once on day 89', async () => {
 			const event = await form();

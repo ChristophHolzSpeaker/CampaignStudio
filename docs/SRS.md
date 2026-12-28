@@ -603,3 +603,7 @@ Published v10 HTML is shared for up to 60 seconds on Vercel. The browser resolve
 Campaign settings may select one indexable artifact slug. New campaigns seed the speaker privacy and imprint links. V10 authors may use {{CS_PAGE_ID}} for the numeric version-specific campaign page ID. Support published-only campaign navigation, idempotent identical file retries and bounded parallel asset writes.
 
 The v10 form can request separate permission to attribute a later confirmed booking. The server binds the original click to the signed landing visit and submitted form, stores the text and consent time and expires access 90 days after landing. Only an explicit manual visit outcome for the configured booking action may use it. Banner consent, browser measurement and older inquiry-only permissions remain independent. Scheduled cleanup deletes expired grants.
+
+## Internal engagement revenue
+
+Capture the original Studio campaign ID, page ID, slug and published version with each managed artifact inquiry. Preserve shared numeric Google CPC campaign and creative labels from the landing separately from click identifiers, consent and later touches. Only use directly linked same-page visits for historical labels, identified as historical. In authenticated Leads allow a won engagement to be assigned to one exact inquiry per journey with its Vienna calendar date and contract value in EUR. Report totals by campaign, creative and page version, including unknown sources. This action must never trigger an Ads conversion.

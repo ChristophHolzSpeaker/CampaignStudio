@@ -17,6 +17,7 @@ type Settings = {
 async function mount(
 	options: {
 		preview?: boolean;
+		landing?: string;
 		settings?: Settings;
 		cookie?: Record<string, unknown>;
 		deferVisit?: boolean;
@@ -34,7 +35,7 @@ async function mount(
 		leadReceipt?: string;
 	} = {}
 ) {
-	const win = new Window({ url: 'https://example.com/landing?gclid=test' });
+	const win = new Window({ url: options.landing ?? 'https://example.com/landing?gclid=test' });
 	windows.push(win);
 	const context = {
 		runtimeVersion: 'v10',
@@ -229,6 +230,21 @@ const saved = (extra: Record<string, unknown> = {}) => ({
 });
 
 describe('runtime v10 consent', () => {
+	it('keeps only the original shared labels on a rejected, unchecked submission while visits are pending', async () => {
+		const app = await mount({
+			deferVisit: true,
+			landing:
+				'https://example.com/landing?utm_source=google&utm_medium=cpc&utm_campaign=123&utm_content=456&gclid=private&utm_term=secret'
+		});
+		await app.click('[data-cs-consent-reject]');
+		app.win.history.replaceState({}, '', '/landing?utm_content=999');
+		app.win.document
+			.querySelector('form')!
+			.dispatchEvent(new app.win.Event('submit', { bubbles: true, cancelable: true }));
+		await app.settle();
+		expect(app.posts('/lead')[0].landingLabels).toEqual({ campaign: '123', creative: '456' });
+		expect(JSON.stringify(app.posts('/lead'))).not.toMatch(/private|secret|999|bookingOptIn/);
+	});
 	it('sends only a checked inquiry opt-in to intake and keeps banner denial intact', async () => {
 		const app = await mount({ inquiryOptIn: true });
 		await app.click('[data-cs-consent-reject]');

@@ -1,5 +1,7 @@
 import {
 	pgTable,
+	date,
+	check,
 	primaryKey,
 	serial,
 	integer,
@@ -1211,3 +1213,21 @@ export const visit_ad_consent = pgTable('visit_ad_consent', {
 	expires_at: timestamp('expires_at', { withTimezone: true }),
 	recorded_at: timestamp('recorded_at', { withTimezone: true }).notNull().defaultNow()
 });
+
+export const engagement_wins = pgTable(
+	'engagement_wins',
+	{
+		journey_id: uuid('journey_id')
+			.primaryKey()
+			.references(() => lead_journeys.id, { onDelete: 'cascade' }),
+		form_event_id: uuid('form_event_id')
+			.notNull()
+			.unique()
+			.references(() => lead_events.id, { onDelete: 'cascade' }),
+		won_on: date('won_on').notNull(),
+		amount_cents: integer('amount_cents').notNull(),
+		recorded_by: uuid('recorded_by').notNull(),
+		recorded_at: timestamp('recorded_at', { withTimezone: true }).notNull().defaultNow()
+	},
+	(t) => [check('engagement_positive_value', sql`${t.amount_cents} > 0`)]
+).enableRLS();
