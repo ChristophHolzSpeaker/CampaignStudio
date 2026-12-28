@@ -4,6 +4,8 @@ export const consentRuntimeV10Source = String.raw`
   const consentSettings = {mode:'basic',policyVersion:'cs-consent-v1',retentionDays:180,ownMeasurement:'statistics',missingOfflineConsent:'DENIED'};
   let consentReady = false;
   let consentUnavailable = false;
+  // Shared HTML starts hidden. A cookie only suppresses flicker, never grants consent.
+  if (!context.preview && consentHost && !document.cookie.split(';').some(p=>p.trim().startsWith('cs_consent='))) consentHost.hidden=false;
   let pendingSelection = null;
   let choice = null;
   let consentSequence = Promise.resolve();
@@ -36,9 +38,18 @@ export const consentRuntimeV10Source = String.raw`
     window.dataLayer.push({event:'cs_consent_update',cs_consent_v6:snapshot});
   };
   let googleScript = null;
+  let paintReady = false;
+  let paintScheduled = false;
   const loadGoogle = () => {
     if (context.preview || !googleAllowed() || googleScript || !trackingConfig) return;
     if (!/^GTM-[A-Z0-9]+$/.test(trackingConfig.gtmContainerId || '')) return;
+    if (!paintReady) {
+      if (!paintScheduled) {
+        paintScheduled=true;
+        requestAnimationFrame(()=>requestAnimationFrame(()=>{paintReady=true;loadGoogle();}));
+      }
+      return;
+    }
     window.dataLayer.push({'gtm.start':Date.now(),event:'gtm.js'});
     googleScript=document.createElement('script');googleScript.async=true;
     googleScript.src='https://www.googletagmanager.com/gtm.js?id='+trackingConfig.gtmContainerId;

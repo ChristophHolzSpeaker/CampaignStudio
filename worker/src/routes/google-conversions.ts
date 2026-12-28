@@ -36,7 +36,12 @@ const payloadSchema = z
 							.default('OTHER'),
 						eventTimestamp: z.iso.datetime({ offset: true }),
 						adIdentifiers: identifiers,
-						consent: z.object({ adUserData: z.literal('CONSENT_GRANTED') }).strict(),
+						consent: z
+							.object({
+								adUserData: z.literal('CONSENT_GRANTED'),
+								adPersonalization: z.literal('CONSENT_DENIED').optional()
+							})
+							.strict(),
 						conversionValue: z.number().finite().nonnegative().optional(),
 						currency: z
 							.string()

@@ -85,6 +85,15 @@ export const consentBannerLinksSchema = z
 	})
 	.strict();
 export type ConsentBannerLinks = z.infer<typeof consentBannerLinksSchema>;
+export const inquiryConsentText =
+	'Ja, ich helfe Christoph Holz. Google darf diese Anfrage mitzählen.';
+export const inquiryOptInSchema = z
+	.object({
+		text: z.literal(inquiryConsentText),
+		kind: z.enum(['gclid', 'gbraid', 'wbraid']),
+		clickId: z.string().regex(/^[A-Za-z0-9_.~-]{1,512}$/)
+	})
+	.strict();
 export const trackingConfigSchema = z
 	.object({
 		gtmContainerId: z
@@ -94,6 +103,11 @@ export const trackingConfigSchema = z
 			.default(null),
 		consent: consentSettingsSchema.prefault({}),
 		consentBannerLinks: consentBannerLinksSchema.optional(),
+		inquiryOptIn: z.boolean().optional(),
+		indexableSlug: z
+			.string()
+			.regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/)
+			.optional(),
 		mappings: z.array(mappingSchema).max(200).default([])
 	})
 	.strict()

@@ -61,6 +61,26 @@ describe('service-account conversion relay', () => {
 		expect(fetchMock.mock.calls[1][0]).toBe('https://datamanager.googleapis.com/v1/events:ingest');
 		expect(fetchMock.mock.calls[1][1].redirect).toBe('manual');
 	});
+	it('preserves denied personalization in validation-only inquiry requests', async () => {
+		const event = {
+			...payload.events[0],
+			eventSource: 'WEB',
+			consent: { adUserData: 'CONSENT_GRANTED', adPersonalization: 'CONSENT_DENIED' }
+		};
+		fetchMock
+			.mockResolvedValueOnce(Response.json({ access_token: 'secret-token' }))
+			.mockResolvedValueOnce(Response.json({}));
+		const response = await handleGoogleConversions(
+			request('validate', 'ads-token', { ...payload, events: [event] }),
+			env
+		);
+		expect(await response.json()).toEqual({ validated: true });
+		expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
+			...payload,
+			events: [event],
+			validateOnly: true
+		});
+	});
 	it('returns accepted request ID separately from validation', async () => {
 		fetchMock
 			.mockResolvedValueOnce(Response.json({ access_token: 'secret-token' }))

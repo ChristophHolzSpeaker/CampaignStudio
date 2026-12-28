@@ -1,3 +1,4 @@
+import { initializeCampaignTracking } from '$lib/server/campaigns/default-tracking';
 import { z } from 'zod';
 import { landingPageDocumentSchema, parseLandingPageDocument } from '$lib/page-builder/page';
 import { campaignFormSchema } from '$lib/validation/campaign';
@@ -42,23 +43,26 @@ export async function createCampaignFromPublicApi(input: PublicCampaignCreateReq
 	  }
 > {
 	if (input.renderer_type === 'artifact') {
-		const [createdCampaign] = await db
-			.insert(campaigns)
-			.values({
-				name: input.campaign.name,
-				audience: input.campaign.audience,
-				format: input.campaign.format,
-				topic: input.campaign.topic,
-				language: input.campaign.language,
-				geography: input.campaign.geography,
-				notes: input.campaign.notes?.trim() || null,
-				status: 'draft',
-				created_by: null
-			})
-			.returning({ id: campaigns.id });
+		return db.transaction(async (tx) => {
+			const [createdCampaign] = await tx
+				.insert(campaigns)
+				.values({
+					name: input.campaign.name,
+					audience: input.campaign.audience,
+					format: input.campaign.format,
+					topic: input.campaign.topic,
+					language: input.campaign.language,
+					geography: input.campaign.geography,
+					notes: input.campaign.notes?.trim() || null,
+					status: 'draft',
+					created_by: null
+				})
+				.returning({ id: campaigns.id });
 
-		if (!createdCampaign) throw new Error('Failed to create campaign');
-		return { campaignId: createdCampaign.id, rendererType: 'artifact' };
+			if (!createdCampaign) throw new Error('Failed to create campaign');
+			await initializeCampaignTracking(tx, createdCampaign.id);
+			return { campaignId: createdCampaign.id, rendererType: 'artifact' as const };
+		});
 	}
 
 	const page = parseLandingPageDocument(input.content_json);
@@ -84,6 +88,7 @@ export async function createCampaignFromPublicApi(input: PublicCampaignCreateReq
 			throw new Error('Failed to create campaign');
 		}
 
+		await initializeCampaignTracking(tx, createdCampaign.id);
 		const persistedPage = await persistGeneratedLandingPage(
 			createdCampaign.id,
 			page,

@@ -1,4 +1,4 @@
-import { desc } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 import { parseLandingPageDocument, type LandingPageDocument } from '$lib/page-builder/page';
 import { db } from '$lib/server/db';
 import { campaign_pages, campaigns } from '$lib/server/db/schema';
@@ -41,7 +41,10 @@ function getHeroImageUrl(page: LandingPageDocument): string | null {
 	);
 }
 
-export async function listPublicCampaignNavItems(origin: string): Promise<PublicCampaignNavItem[]> {
+export async function listPublicCampaignNavItems(
+	origin: string,
+	publishedOnly = false
+): Promise<PublicCampaignNavItem[]> {
 	const [campaignRows, pageRows] = await Promise.all([
 		db
 			.select({
@@ -67,6 +70,7 @@ export async function listPublicCampaignNavItems(origin: string): Promise<Public
 				updatedAt: campaign_pages.updated_at
 			})
 			.from(campaign_pages)
+			.where(publishedOnly ? eq(campaign_pages.is_published, true) : undefined)
 			.orderBy(desc(campaign_pages.created_at), desc(campaign_pages.id))
 	]);
 
@@ -103,12 +107,14 @@ export async function listPublicCampaignNavItems(origin: string): Promise<Public
 		pagesByCampaignId.set(pageRow.campaignId, existingPages);
 	}
 
-	return campaignRows.map((campaign) => ({
-		campaignId: campaign.id,
-		name: campaign.name,
-		status: campaign.status,
-		createdAt: campaign.createdAt,
-		updatedAt: campaign.updatedAt,
-		pages: pagesByCampaignId.get(campaign.id) ?? []
-	}));
+	return campaignRows
+		.filter((row) => !publishedOnly || pagesByCampaignId.has(row.id))
+		.map((campaign) => ({
+			campaignId: campaign.id,
+			name: campaign.name,
+			status: campaign.status,
+			createdAt: campaign.createdAt,
+			updatedAt: campaign.updatedAt,
+			pages: pagesByCampaignId.get(campaign.id) ?? []
+		}));
 }

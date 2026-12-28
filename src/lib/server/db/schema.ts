@@ -632,6 +632,28 @@ export const lead_events = pgTable(
 
 // A minimal, time-limited snapshot of an explicit browser-reported Marketing choice.
 // Missing rows mean unknown, not denial; this is not an authorization for advertising.
+export const inquiry_opt_ins = pgTable(
+	'inquiry_opt_ins',
+	{
+		form_event_id: uuid('form_event_id')
+			.primaryKey()
+			.references(() => lead_events.id, { onDelete: 'cascade' }),
+		consent_text: text('consent_text').notNull(),
+		observed_at: timestamp('observed_at', { withTimezone: true }).notNull().defaultNow(),
+		click_kind: text('click_kind').notNull(),
+		click_id: text('click_id').notNull(),
+		delivery_status: text('delivery_status').notNull().default('pending'),
+		request_id: text('request_id'),
+		attempts: integer('attempts').notNull().default(0),
+		next_attempt_at: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+		expires_at: timestamp('expires_at', { withTimezone: true }).notNull()
+	},
+	(table) => ({
+		deliveryIdx: index('inquiry_delivery_idx').on(table.delivery_status, table.next_attempt_at),
+		expiryIdx: index('inquiry_opt_ins_expiry_idx').on(table.expires_at)
+	})
+).enableRLS();
+
 export const form_consent_evidence = pgTable(
 	'form_consent_evidence',
 	{

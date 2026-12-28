@@ -1,4 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+vi.mock('$lib/server/tracking/inquiry-delivery', () => ({
+	processInquiryConversions: async () => ({ processed: 0 })
+}));
 const mocks = vi.hoisted(() => ({ purge: vi.fn(), reconcile: vi.fn(), process: vi.fn() }));
 vi.mock('$env/dynamic/private', () => ({ env: { CRON_SECRET: 'test-secret' } }));
 vi.mock('$lib/server/tracking/form-consent-evidence', () => ({

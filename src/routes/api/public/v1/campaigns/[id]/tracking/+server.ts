@@ -1,3 +1,4 @@
+import { purgeCampaignPages } from '$lib/server/artifacts/cache';
 import { db } from '$lib/server/db';
 import { campaigns, campaign_tracking } from '$lib/server/db/schema';
 import { getTrackingConfig } from '$lib/server/tracking/config';
@@ -52,6 +53,7 @@ const handle: RequestHandler = async ({ request, params }) => {
 					updated_at: new Date()
 				}
 			});
+		await purgeCampaignPages(id);
 		return reply({ ok: true, data: await getTrackingConfig(id) });
 	}
 	const parsed = trackingConfigSchema.safeParse(body);
@@ -67,6 +69,7 @@ const handle: RequestHandler = async ({ request, params }) => {
 			target: campaign_tracking.campaign_id,
 			set: { config: parsed.data, updated_at: new Date() }
 		});
+	await purgeCampaignPages(id);
 	return reply({ ok: true, data: parsed.data });
 };
 export const GET = handle;

@@ -1,3 +1,5 @@
+import { initializeCampaignTracking } from '$lib/server/campaigns/default-tracking';
+import { purgeCampaignPages } from '$lib/server/artifacts/cache';
 import { db } from '$lib/server/db';
 import { campaign_pages, campaigns, campaign_visit_metrics, profiles } from '$lib/server/db/schema';
 import { desc, eq, sql } from 'drizzle-orm';
@@ -193,26 +195,29 @@ export async function createCampaign(input: {
 	notes: string | null;
 	created_by: string | null;
 }): Promise<CampaignRecord> {
-	const [created] = await db
-		.insert(campaigns)
-		.values({
-			name: input.name,
-			audience: input.audience,
-			format: input.format,
-			topic: input.topic,
-			language: input.language,
-			geography: input.geography,
-			notes: input.notes,
-			status: 'draft',
-			created_by: input.created_by
-		})
-		.returning();
+	return db.transaction(async (tx) => {
+		const [created] = await tx
+			.insert(campaigns)
+			.values({
+				name: input.name,
+				audience: input.audience,
+				format: input.format,
+				topic: input.topic,
+				language: input.language,
+				geography: input.geography,
+				notes: input.notes,
+				status: 'draft',
+				created_by: input.created_by
+			})
+			.returning();
 
-	if (!created) {
-		throw new Error('Failed to create campaign');
-	}
+		if (!created) {
+			throw new Error('Failed to create campaign');
+		}
 
-	return created as CampaignRecord;
+		await initializeCampaignTracking(tx, created.id);
+		return created as CampaignRecord;
+	});
 }
 
 export {
@@ -234,6 +239,7 @@ export type {
 };
 export async function setCampaignStatus(id: number, status: string): Promise<void> {
 	await db.update(campaigns).set({ status, updated_at: new Date() }).where(eq(campaigns.id, id));
+	await purgeCampaignPages(id);
 }
 
 export async function duplicateCampaign(input: {
@@ -294,6 +300,7 @@ export async function duplicateCampaign(input: {
 			throw new Error('Failed to duplicate campaign metadata.');
 		}
 
+		await initializeCampaignTracking(tx, createdCampaign.id);
 		let duplicatedCampaignPageId: number | null = null;
 		if (latestCampaignPage) {
 			// Keep page-builder imports out of this module's initialization path. Public form

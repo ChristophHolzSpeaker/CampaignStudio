@@ -1,4 +1,5 @@
 import { purgeExpiredFormConsentEvidence } from '$lib/server/tracking/form-consent-evidence';
+import { processInquiryConversions } from '$lib/server/tracking/inquiry-delivery';
 import { reconcileNativeOutcomes } from '$lib/server/tracking/native-outcomes';
 import { env } from '$env/dynamic/private';
 import { timingSafeEqual } from 'node:crypto';
@@ -16,8 +17,15 @@ export const GET: RequestHandler = async ({ request }) => {
 		console.error('form_consent_evidence_cleanup_failed');
 	}
 	const native = await reconcileNativeOutcomes();
+	const [existing, inquiries] = await Promise.all([
+		processConversions(),
+		processInquiryConversions().catch(() => {
+			console.error('inquiry_delivery_failed');
+			return { processed: 0, error: true };
+		})
+	]);
 	return json(
-		{ ok: true, data: { ...(await processConversions()), native } },
+		{ ok: true, data: { ...existing, native, inquiries } },
 		{ headers: { 'Cache-Control': 'no-store' } }
 	);
 };

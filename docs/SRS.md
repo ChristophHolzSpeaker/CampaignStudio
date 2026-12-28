@@ -595,3 +595,11 @@ Campaign tracking configuration may supply HTTPS privacy and imprint URLs for th
 ## YouTube playback on demand (runtime v10)
 
 A visitor can play a YouTube video without changing Marketing or other consent choices. The authored still remains visible until the visitor activates the play control; only then does the runtime load the privacy-enhanced YouTube player. The runtime does not record a platform video-play event without Marketing consent and does not change consent signals. Existing runtime versions remain pinned.
+
+## Published v10 pages and inquiry consent
+
+Published v10 HTML is shared for up to 60 seconds on Vercel. The browser resolves the consent banner and retains the existing visit and consent policy. Publish, unpublish and tracking writes request campaign cache deletion. Previews remain private. Start the Google loader after a rendering opportunity and retry a transient form attribution failure once without repeating the lead submission.
+
+Campaign settings may select one indexable artifact slug. New campaigns seed the speaker privacy and imprint links. V10 authors may use {{CS_PAGE_ID}} for the numeric version-specific campaign page ID. Support published-only campaign navigation, idempotent identical file retries and bounded parallel asset writes.
+
+An independently enabled v10 inquiry checkbox may capture an explicit single-inquiry permission with its exact text, server time and landing click ID. It does not change banner consent or authorize other events. A separately enabled processor can deliver the click, timestamp, event UUID and consent metadata to a dedicated Google Ads action without contact data. The scheduled cleanup removes expired opt-ins.
