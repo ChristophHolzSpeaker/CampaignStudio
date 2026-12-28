@@ -1,3 +1,4 @@
+import { purgeCampaignPages } from './cache';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
 	ARTIFACT_ASSET_BUCKET,
@@ -89,11 +90,18 @@ export async function uploadArtifactSessionFile(input: {
 	)
 		throw new Error('Upload session is unavailable or expired');
 	const existing = await db
-		.select({ path: artifact_upload_files.path, byteSize: artifact_upload_files.byte_size })
+		.select({
+			path: artifact_upload_files.path,
+			byteSize: artifact_upload_files.byte_size,
+			mediaType: artifact_upload_files.media_type,
+			sha256: artifact_upload_files.sha256
+		})
 		.from(artifact_upload_files)
 		.where(eq(artifact_upload_files.upload_session_id, input.sessionId));
-	if (existing.some((file) => file.path === path))
-		throw new Error('A file already exists at this path');
+	const previous = existing.find((file) => file.path === path);
+	if (previous && previous.mediaType === input.mediaType && previous.sha256 === sha256(input.bytes))
+		return previous;
+	if (previous) throw new Error('A file already exists at this path');
 	if (
 		existing.length >= ARTIFACT_MAX_FILE_COUNT ||
 		existing.reduce((sum, file) => sum + file.byteSize, 0) + input.bytes.byteLength >
@@ -221,16 +229,24 @@ export async function finalizeArtifactUploadSession(
 			assetPublicUrl: (path) => getArtifactAssetPublicUrl(`${prefix}/${path}`)
 		});
 
-		for (const file of prepared.files.filter((entry) => entry.path !== ARTIFACT_ENTRYPOINT)) {
-			const path = `${prefix}/${file.path}`;
-			await uploadArtifactObject({
-				bucket: ARTIFACT_ASSET_BUCKET,
-				path,
-				body: file.bytes,
-				contentType: file.mediaType,
-				cacheControl: '31536000'
-			});
-			storedOutputs.push({ bucket: ARTIFACT_ASSET_BUCKET, path });
+		const assets = prepared.files.filter((entry) => entry.path !== ARTIFACT_ENTRYPOINT);
+		for (let offset = 0; offset < assets.length; offset += 4) {
+			// Drain in-flight writes before cleanup on a failed batch.
+			const writes = await Promise.allSettled(
+				assets.slice(offset, offset + 4).map(async (file) => {
+					const path = `${prefix}/${file.path}`;
+					await uploadArtifactObject({
+						bucket: ARTIFACT_ASSET_BUCKET,
+						path,
+						body: file.bytes,
+						contentType: file.mediaType,
+						cacheControl: '31536000'
+					});
+					storedOutputs.push({ bucket: ARTIFACT_ASSET_BUCKET, path });
+				})
+			);
+			const failure = writes.find((write) => write.status === 'rejected');
+			if (failure) throw failure.reason;
 		}
 		const entry = prepared.files.find((file) => file.path === ARTIFACT_ENTRYPOINT);
 		if (!entry) throw new Error('Prepared artifact has no entrypoint');
@@ -383,7 +399,7 @@ export async function publishArtifactPage(campaignPageId: number): Promise<Artif
 	if (!candidate || !isArtifactSlug(candidate.slug))
 		throw new Error('Artifact page version or slug is invalid');
 	await readVerifiedArtifactHtml(candidate);
-	return db.transaction(async (tx) => {
+	const page = await db.transaction(async (tx) => {
 		const [target] = await tx
 			.select(artifactPageSelection)
 			.from(campaign_pages)
@@ -419,10 +435,12 @@ export async function publishArtifactPage(campaignPageId: number): Promise<Artif
 				.where(eq(campaign_ad_groups.ad_package_id, adPackage.id));
 		return toArtifactPageRecord(target);
 	});
+	await purgeCampaignPages(page.campaignId);
+	return page;
 }
 
 export async function unpublishArtifactPage(campaignPageId: number): Promise<ArtifactPageRecord> {
-	return db.transaction(async (tx) => {
+	const page = await db.transaction(async (tx) => {
 		const [target] = await tx
 			.select(artifactPageSelection)
 			.from(campaign_pages)
@@ -443,6 +461,8 @@ export async function unpublishArtifactPage(campaignPageId: number): Promise<Art
 			.where(eq(campaigns.id, target.campaignId));
 		return toArtifactPageRecord(target);
 	});
+	await purgeCampaignPages(page.campaignId);
+	return page;
 }
 
 export async function readVerifiedArtifactHtml(page: ArtifactPageRecord): Promise<string> {

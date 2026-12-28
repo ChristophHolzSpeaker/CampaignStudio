@@ -35,7 +35,10 @@ export const GET: RequestHandler = async ({ request, url }) => {
 		return publicApiJson(
 			{
 				ok: true,
-				data: await listPublicCampaignNavItems(url.origin)
+				data: await listPublicCampaignNavItems(
+					url.origin,
+					url.searchParams.get('publishedOnly') === 'true'
+				)
 			},
 			guard.context
 		);

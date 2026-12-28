@@ -1,7 +1,11 @@
 import { json } from '@sveltejs/kit';
 import { createFormAttributionReceipt } from '$lib/server/attribution/form-attribution-receipt';
 import { getTrackingConfig } from '$lib/server/tracking/config';
-import { recordFormConsentEvidence } from '$lib/server/tracking/form-consent-evidence';
+import { inquiryOptInSchema } from '$lib/tracking/contract';
+import {
+	recordInquiryOptIn,
+	recordFormConsentEvidence
+} from '$lib/server/tracking/form-consent-evidence';
 import { browserStatisticsAllowed, readBrowserConsent } from '$lib/server/tracking/browser-consent';
 import { z } from 'zod';
 import { getPublishedArtifactPageById } from '$lib/server/artifacts/repository';
@@ -18,6 +22,7 @@ import type { RequestHandler } from './$types';
 const schema = z.object({
 	campaignPageId: z.number().int().positive(),
 	formKey: z.string().trim().max(120).optional(),
+	inquiryOptIn: inquiryOptInSchema.optional().catch(undefined),
 	fields: bookingIntakeSchema
 });
 export const POST: RequestHandler = async ({ request, url, cookies }) => {
@@ -62,7 +67,18 @@ export const POST: RequestHandler = async ({ request, url, cookies }) => {
 			// Never leave an already-saved lead waiting indefinitely for optional diagnostics.
 			const prepareAttribution = async (): Promise<string | undefined> => {
 				try {
-					const settings = (await getTrackingConfig(page.campaignId)).consent;
+					const config = await getTrackingConfig(page.campaignId);
+					const settings = config.consent;
+					if (
+						page.runtimeVersion === 'v10' &&
+						config.inquiryOptIn &&
+						parsed.data.inquiryOptIn &&
+						!config.mappings.some((m) => m.event === 'form_submit')
+					) {
+						await recordInquiryOptIn(result.formEventId, parsed.data.inquiryOptIn).catch(() =>
+							console.error('inquiry_opt_in_record_failed')
+						);
+					}
 					const choice = readBrowserConsent(cookies, settings);
 					if (choice) {
 						try {

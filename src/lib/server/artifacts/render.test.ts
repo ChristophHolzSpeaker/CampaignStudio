@@ -19,6 +19,22 @@ const page = {
 } satisfies ArtifactPageRecord;
 
 describe('artifact response security headers', () => {
+	it('opts in only the selected live slug, including duplicate robots directives', () => {
+		const html =
+			'<html><head><meta content="noindex,nofollow" name="robots" /><meta name="robots" content="noindex"></head><body></body></html>';
+		const render = (slug: string, preview = false) =>
+			injectArtifactRuntime(
+				html,
+				{ ...page, slug, runtimeVersion: 'v10' },
+				preview,
+				false,
+				undefined,
+				'keynote-speaker-buchen'
+			);
+		expect(render('keynote-speaker-buchen')).not.toContain('noindex');
+		expect(render('other')).toContain('noindex');
+		expect(render('keynote-speaker-buchen', true)).toContain('noindex');
+	});
 	it('binds a generic email link to the v10 page before consent without changing explicit links', () => {
 		const document =
 			'<html><head></head><body><a href="mailto:speakerlp@christophholz.com?subject=Hello&amp;body=Test">Contact</a><a href="mailto:speakerlp+356@christophholz.com">Explicit other page</a><a href="mailto:someone@example.com">Other</a><p>speakerlp@christophholz.com</p><button aria-label="Copy speakerlp@christophholz.com to clipboard"></button></body></html>';
@@ -132,7 +148,22 @@ describe('artifact response security headers', () => {
 		expect(liveHeaders.get('content-security-policy')).toContain("frame-ancestors 'none'");
 		expect(liveHeaders.get('x-frame-options')).toBe('DENY');
 	});
-	it.each(['v8', 'v9', 'v10'])(
+	it('shares only public v10 HTML and resolves the page ID before delivery', () => {
+		const v10 = { ...page, runtimeVersion: 'v10' };
+		const html = '<html><body>{{CS_PAGE_ID}}</body></html>';
+		const live = injectArtifactRuntime(html, v10, false);
+		expect(live).toEqual(injectArtifactRuntime(html, v10, false, true));
+		expect(live).toContain('<body>3');
+		expect(live).toContain('id="cs-consent" hidden');
+		expect(live).toContain('v10.js?revision=edge-1');
+		const headers = new Headers(artifactResponseHeaders(v10, false, 'https://assets.example.com'));
+		expect(headers.get('vercel-cache-tag')).toBe('artifact-campaign-12');
+		expect(headers.get('vercel-cdn-cache-control')).toContain('s-maxage=60');
+		const preview = new Headers(artifactResponseHeaders(v10, true, 'https://assets.example.com'));
+		expect(preview.has('vercel-cdn-cache-control')).toBe(false);
+		expect(preview.get('cache-control')).toBe('private, no-store');
+	});
+	it.each(['v8', 'v9'])(
 		'renders %s with the floating consent banner and private response policy',
 		(version) => {
 			const runtimePage = { ...page, runtimeVersion: version };

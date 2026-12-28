@@ -19,17 +19,24 @@ export const GET: RequestHandler = async ({ params, request, cookies }) => {
 	)
 		return new Response(null, { status: 304, headers });
 	try {
-		const config = ['v6', 'v7', 'v8', 'v9', 'v10'].includes(page.runtimeVersion ?? '')
-			? await getTrackingConfig(page.campaignId)
-			: null;
-		const remembered = config ? Boolean(readBrowserConsent(cookies, config.consent)) : false;
+		const [html, config] = await Promise.all([
+			readVerifiedArtifactHtml(page),
+			['v6', 'v7', 'v8', 'v9', 'v10'].includes(page.runtimeVersion ?? '')
+				? getTrackingConfig(page.campaignId)
+				: null
+		]);
+		const remembered =
+			page.runtimeVersion !== 'v10' && config
+				? Boolean(readBrowserConsent(cookies, config.consent))
+				: false;
 		return new Response(
 			injectArtifactRuntime(
-				await readVerifiedArtifactHtml(page),
+				html,
 				page,
 				false,
 				remembered,
-				config?.consentBannerLinks
+				config?.consentBannerLinks,
+				config?.indexableSlug
 			),
 			{
 				headers

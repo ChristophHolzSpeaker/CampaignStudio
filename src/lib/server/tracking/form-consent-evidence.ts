@@ -1,7 +1,25 @@
 import { and, desc, eq, gt, inArray, lte } from 'drizzle-orm';
 import { db } from '$lib/server/db';
-import { form_consent_evidence, lead_events } from '$lib/server/db/schema';
+import type { z } from 'zod';
+import type { inquiryOptInSchema } from '$lib/tracking/contract';
+import { inquiry_opt_ins, form_consent_evidence, lead_events } from '$lib/server/db/schema';
 
+// Independent from the banner. Never grant general ad consent or create an ad_click.
+export async function recordInquiryOptIn(
+	formEventId: string,
+	consent: z.infer<typeof inquiryOptInSchema>
+) {
+	await db
+		.insert(inquiry_opt_ins)
+		.values({
+			form_event_id: formEventId,
+			consent_text: consent.text,
+			click_kind: consent.kind,
+			click_id: consent.clickId,
+			expires_at: new Date(Date.now() + 30 * 86400000)
+		})
+		.onConflictDoNothing();
+}
 type BrowserReportedMarketingChoice = {
 	marketing: boolean;
 	policyVersion: string;
@@ -69,4 +87,10 @@ export async function purgeExpiredFormConsentEvidence() {
 	await db
 		.delete(form_consent_evidence)
 		.where(inArray(form_consent_evidence.form_event_id, expired));
+	const old = db
+		.select({ id: inquiry_opt_ins.form_event_id })
+		.from(inquiry_opt_ins)
+		.where(lte(inquiry_opt_ins.expires_at, new Date()))
+		.limit(500);
+	await db.delete(inquiry_opt_ins).where(inArray(inquiry_opt_ins.form_event_id, old));
 }

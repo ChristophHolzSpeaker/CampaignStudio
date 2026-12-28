@@ -1,28 +1,110 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { inquiryConsentText } from '$lib/tracking/contract';
 import { eq } from 'drizzle-orm';
 vi.mock('$env/dynamic/private', () => ({
 	env: {
+		INQUIRY_ADS_CUSTOMER_ID: '2354667197',
+		INQUIRY_ADS_ACTION_ID: '1234567890',
+		INQUIRY_ADS_START_AT: new Date(Date.now() - 1000).toISOString(),
 		DATABASE_URL:
 			process.env.CS_TEST_DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:54322/postgres'
 	}
 }));
+vi.mock('./google', () => ({
+	googleConfigured: () => true,
+	ingestConversion: vi.fn(async () => 'request-1'),
+	conversionStatus: vi.fn(async () => ({ status: 'delivered' })),
+	GoogleDeliveryError: class extends Error {}
+}));
+import { ingestConversion, conversionStatus } from './google';
+import { processInquiryConversions } from './inquiry-delivery';
+import { campaign_tracking } from '$lib/server/db/schema';
 import { db } from '$lib/server/db';
 import {
 	campaigns,
 	campaign_pages,
 	lead_journeys,
 	lead_events,
-	form_consent_evidence
+	form_consent_evidence,
+	inquiry_opt_ins
 } from '$lib/server/db/schema';
 import {
 	latestFormConsentEvidence,
 	purgeExpiredFormConsentEvidence,
-	recordFormConsentEvidence
+	recordFormConsentEvidence,
+	recordInquiryOptIn
 } from './form-consent-evidence';
 
 describe.runIf(Boolean(process.env.CS_TEST_DATABASE_URL))(
 	'form consent evidence in local Postgres',
 	() => {
+		it('stores the exact inquiry consent separately and expires the click', async () => {
+			await recordInquiryOptIn(firstEventId, {
+				text: inquiryConsentText,
+				kind: 'gclid',
+				clickId: 'example'
+			});
+			const [row] = await db
+				.select()
+				.from(inquiry_opt_ins)
+				.where(eq(inquiry_opt_ins.form_event_id, firstEventId));
+			expect(row.consent_text).toBe(inquiryConsentText);
+			expect(row.observed_at).toBeInstanceOf(Date);
+			expect(await latestFormConsentEvidence(journeyId)).toBeNull();
+			await db
+				.update(inquiry_opt_ins)
+				.set({ expires_at: new Date(0) })
+				.where(eq(inquiry_opt_ins.form_event_id, firstEventId));
+			await purgeExpiredFormConsentEvidence();
+			expect(
+				await db
+					.select()
+					.from(inquiry_opt_ins)
+					.where(eq(inquiry_opt_ins.form_event_id, firstEventId))
+			).toHaveLength(0);
+		});
+		it('leases a checked inquiry once and polls without sending contact fields', async () => {
+			await db
+				.insert(campaign_tracking)
+				.values({ campaign_id: campaignId, config: { inquiryOptIn: true } });
+			await recordInquiryOptIn(firstEventId, {
+				text: inquiryConsentText,
+				kind: 'gclid',
+				clickId: 'example'
+			});
+			await Promise.all([processInquiryConversions(), processInquiryConversions()]);
+			const [row] = await db
+				.update(inquiry_opt_ins)
+				.set({ next_attempt_at: new Date(0) })
+				.where(eq(inquiry_opt_ins.form_event_id, firstEventId))
+				.returning();
+			expect(row.delivery_status).toBe('accepted');
+			expect(ingestConversion).toHaveBeenCalledWith({
+				destinations: [
+					{
+						operatingAccount: { accountType: 'GOOGLE_ADS', accountId: '2354667197' },
+						productDestinationId: '1234567890'
+					}
+				],
+				events: [
+					{
+						transactionId: firstEventId,
+						eventSource: 'WEB',
+						eventTimestamp: row.observed_at.toISOString(),
+						adIdentifiers: { gclid: 'example' },
+						consent: { adUserData: 'CONSENT_GRANTED', adPersonalization: 'CONSENT_DENIED' }
+					}
+				]
+			});
+			await processInquiryConversions();
+			expect(conversionStatus).toHaveBeenCalledWith('request-1');
+			expect(ingestConversion).toHaveBeenCalledTimes(1);
+			const [final] = await db
+				.select()
+				.from(inquiry_opt_ins)
+				.where(eq(inquiry_opt_ins.form_event_id, firstEventId));
+			expect(final.delivery_status).toBe('delivered');
+		});
 		let campaignId: number, pageId: number, journeyId: string, firstEventId: string;
 		beforeEach(async () => {
 			if (!['localhost', '127.0.0.1'].includes(new URL(process.env.CS_TEST_DATABASE_URL!).hostname))

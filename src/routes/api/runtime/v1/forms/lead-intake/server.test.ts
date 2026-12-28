@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
 	config: vi.fn(),
 	choice: vi.fn(),
 	statistics: vi.fn(),
+	optIn: vi.fn(),
 	evidence: vi.fn()
 }));
 vi.mock('$lib/server/artifacts/repository', () => ({ getPublishedArtifactPageById: mocks.page }));
@@ -17,6 +18,7 @@ vi.mock('$lib/server/attribution/form-attribution-receipt', () => ({
 	createFormAttributionReceipt: mocks.receipt
 }));
 vi.mock('$lib/server/tracking/form-consent-evidence', () => ({
+	recordInquiryOptIn: mocks.optIn,
 	recordFormConsentEvidence: mocks.evidence
 }));
 vi.mock('$lib/server/tracking/config', () => ({ getTrackingConfig: mocks.config }));
@@ -31,13 +33,14 @@ vi.mock('$lib/server/runtime/http', () => ({
 	readLimitedJson: (request: Request) => request.json()
 }));
 import { POST } from './+server';
-function call() {
+function call(inquiryOptIn?: unknown) {
 	return POST({
 		request: new Request('https://app.example/api/runtime/v1/forms/lead-intake', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({
 				campaignPageId: 22,
+				inquiryOptIn,
 				fields: { email: 'test@example.com', scope: 'Keynote inquiry' }
 			})
 		}),
@@ -167,4 +170,29 @@ it('returns the saved lead if optional consent evidence stalls', async () => {
 	} finally {
 		vi.useRealTimers();
 	}
+});
+
+it('separates form-only permission from general ad consent and ignores malformed claims', async () => {
+	mocks.page.mockResolvedValue({
+		campaignId: 3,
+		campaignPageId: 22,
+		slug: 'test',
+		runtimeVersion: 'v10'
+	});
+	mocks.config.mockResolvedValue({
+		consent: { policyVersion: 'v1' },
+		inquiryOptIn: true,
+		mappings: []
+	});
+	mocks.choice.mockReturnValue(null);
+	const opt = {
+		text: 'Ja, ich helfe Christoph Holz. Google darf diese Anfrage mitzählen.',
+		kind: 'gclid',
+		clickId: 'click'
+	};
+	expect((await call({ ...opt, email: 'bad@example.com' })).status).toBe(200);
+	expect(mocks.optIn).not.toHaveBeenCalled();
+	expect((await call(opt)).status).toBe(200);
+	expect(mocks.optIn).toHaveBeenCalledWith(expect.any(String), opt);
+	expect(mocks.receipt).not.toHaveBeenCalled();
 });

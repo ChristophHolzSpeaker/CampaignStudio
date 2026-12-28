@@ -3,6 +3,7 @@ import {
 	consentBannerStyle,
 	floatingConsentBannerStyle
 } from './consent-banner';
+import { campaignCacheTag } from './cache';
 import type { ArtifactPageRecord } from './repository';
 import type { ConsentBannerLinks } from '$lib/tracking/contract';
 import { createBookingWidgetToken } from './widget-token';
@@ -12,6 +13,7 @@ const CONSENT_RUNTIME_VERSIONS = ['v6', 'v7', 'v8', 'v9', 'v10'];
 
 export function artifactRuntimeScriptUrl(version: string): string {
 	// The scripts are cached immutably. The new banner needs the matching handlers.
+	if (version === 'v10') return '/campaign-runtime/v10.js?revision=edge-1';
 	const revision = CONSENT_RUNTIME_VERSIONS.includes(version) ? '?revision=explicit-consent-1' : '';
 	return `/campaign-runtime/${version}.js${revision}`;
 }
@@ -57,9 +59,21 @@ export function injectArtifactRuntime(
 	page: ArtifactPageRecord,
 	preview: boolean,
 	consentInitiallyHidden = false,
-	consentBannerLinks?: ConsentBannerLinks
+	consentBannerLinks?: ConsentBannerLinks,
+	indexableSlug?: string
 ): string {
-	if (page.runtimeVersion === 'v10') html = renderV10PageEmailAlias(html, page.campaignPageId);
+	if (!preview && indexableSlug === page.slug) {
+		// Sanitized artifacts may contain multiple robots directives. Replace them all.
+		html = html.replace(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, (tag) =>
+			/\sname\s*=\s*["'](?:robots|googlebot)["']/i.test(tag) ? '' : tag
+		);
+		html = html.replace(/<\/head\s*>/i, '<meta name="robots" content="index,follow"></head>');
+	}
+	if (page.runtimeVersion === 'v10')
+		html = renderV10PageEmailAlias(
+			html.replaceAll('{{CS_PAGE_ID}}', String(page.campaignPageId)),
+			page.campaignPageId
+		);
 	const context: ArtifactPublicContext = {
 		runtimeVersion: page.runtimeVersion,
 		campaignId: page.campaignId,
@@ -85,7 +99,7 @@ export function injectArtifactRuntime(
 	const emailHelper =
 		preview || hasConsent ? '' : '<script src="/campaign-runtime/email-v1.js" defer></script>';
 	let banner = hasConsent ? renderConsentBanner(consentBannerLinks) : '';
-	if (consentInitiallyHidden && !preview)
+	if ((page.runtimeVersion === 'v10' || consentInitiallyHidden) && !preview)
 		banner = banner.replace('id="cs-consent"', 'id="cs-consent" hidden');
 	const bannerStyle = hasConsent
 		? page.runtimeVersion === 'v6'
@@ -119,10 +133,18 @@ export function artifactResponseHeaders(
 	const hasConsent = CONSENT_RUNTIME_VERSIONS.includes(page.runtimeVersion);
 	return {
 		'Content-Type': 'text/html; charset=utf-8',
+		...(page.runtimeVersion === 'v10' && !preview
+			? {
+					'Vercel-CDN-Cache-Control': 'public, s-maxage=60',
+					'Vercel-Cache-Tag': campaignCacheTag(page.campaignId)
+				}
+			: {}),
 		'Cache-Control':
-			preview || hasConsent
-				? 'private, no-store'
-				: 'public, s-maxage=60, stale-while-revalidate=300',
+			page.runtimeVersion === 'v10' && !preview
+				? 'public, max-age=0, must-revalidate'
+				: preview || hasConsent
+					? 'private, no-store'
+					: 'public, s-maxage=60, stale-while-revalidate=300',
 		...(hasConsent
 			? {}
 			: { ETag: `"${page.contentSha256}-${page.runtimeVersion}-${ARTIFACT_RENDERER_REVISION}"` }),
