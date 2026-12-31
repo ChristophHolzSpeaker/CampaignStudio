@@ -23,6 +23,21 @@ const journeyTrackingResponse = {
 					data: {
 						type: 'object',
 						properties: {
+							bookingAttributions: {
+								type: 'array',
+								description:
+									'Select the original form and use its visitId for manual inquiry qualification. No click IDs.',
+								items: {
+									type: 'object',
+									properties: {
+										visitId: { type: 'integer' },
+										formEventId: { type: 'string', format: 'uuid' },
+										capturedAt: { type: 'string', format: 'date-time' },
+										consentedAt: { type: 'string', format: 'date-time' },
+										expiresAt: { type: 'string', format: 'date-time' }
+									}
+								}
+							},
 							consentEvidenceStatus: {
 								type: 'string',
 								enum: ['recorded', 'unknown', 'unavailable']
@@ -76,6 +91,18 @@ const visitReadinessResponse = {
 						properties: {
 							visitId: { type: 'integer' },
 							campaignId: { type: 'integer' },
+							bookingAttribution: {
+								type: ['object', 'null'],
+								description:
+									'Permission to count this inquiry once when manually qualified. Banner consent is unchanged.',
+								properties: {
+									scope: { const: 'qualified_booking_request' },
+									formEventId: { type: 'string', format: 'uuid' },
+									journeyId: { type: 'string', format: 'uuid' },
+									consentedAt: { type: 'string', format: 'date-time' },
+									expiresAt: { type: 'string', format: 'date-time' }
+								}
+							},
 							clicks: {
 								type: 'array',
 								items: {
@@ -154,6 +181,8 @@ export const trackingApiPaths = {
 	'/api/public/v1/campaign-visits/{id}/outcomes': {
 		post: {
 			operationId: 'recordVisitOutcome',
+			description:
+				'For a legitimate booking request, use lead_marked_eligible on the original visit at the time of manual qualification. Omit action, value and currency. Company identification, calendar bookings and signed contracts cannot use the inquiry permission.',
 			summary: 'Record an explicit visit outcome without creating a lead journey (crm-write token)',
 			security,
 			parameters: visitParameters,
@@ -165,7 +194,10 @@ export const trackingApiPaths = {
 				'202': response,
 				'400': { description: 'Invalid outcome' },
 				'404': { description: 'Visit not found' },
-				'409': { description: 'Event ID reused with a different body' },
+				'409': {
+					description:
+						'Event ID reused with a different body or this form already has a booking delivery'
+				},
 				'422': {
 					description:
 						'Visit not ready; reasons[] explains prerequisites. No outcome or event ID is consumed.'

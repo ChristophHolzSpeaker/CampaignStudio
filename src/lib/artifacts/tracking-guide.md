@@ -139,6 +139,17 @@ Offline attribution selects the most recent captured Google click linked to that
 
 Delivery states: `pending`, `processing` (leased worker), `accepted` (Google request ID received), `delivered` (Google ingestion diagnostics SUCCESS), `failed`, `blocked`. Delivered does not guarantee Google matched an ad click or counted it in bidding. `lastError` exposes a safe diagnostic code; Google request IDs support further inspection in Google diagnostics. No raw OAuth responses or CRM personal fields enter public diagnostics. Browser conversions are not automatically resent offline; use different business outcomes/actions to avoid double counting.
 
+### Manually qualifying a genuine booking request after a form opt-in
+
+Enable `inquiryOptIn` for the campaign after migration 054 and the v10 update. Verify the click-through conversion window for Google Ads action `7755799338` in account `2354667197` is 90 days. The unchecked inquiry option appears for eligible ad landings without marketing consent while the initial page proof is fresh (29 minutes). The visitor must submit on that page. The grant expires 90 days after landing. Google measures from the original click, which may be earlier. Submit promptly and allow for the 15-minute processing interval and retries.
+
+1. On the CRM server read `GET /api/public/v1/lead-journeys/{id}/tracking`. Match the inquiry by `formEventId` in `bookingAttributions` and retain its `visitId`. A later visit can belong to a different click.
+2. Check `GET /api/public/v1/campaign-visits/{id}/tracking?name=lead_marked_eligible` for this visit. Check `readiness.ready`, `bookingAttribution.scope` (`qualified_booking_request`), the form ID and expiry. General consent can remain denied. Check prior deliveries before enabling the button.
+3. When the operator confirms a legitimate speaking request, POST to `/api/public/v1/campaign-visits/{id}/outcomes` using the CRM write token. Use `{"name":"lead_marked_eligible","externalEventId":"qualified:<formEventId>","occurredAt":"<qualification time in ISO 8601>"}`, replacing the placeholders. Save this exact payload for retries. Omit action, value and currency. Only `lead_marked_eligible` can use this permission. The existing `company_identified` mapping shares the Ads destination and must never be used as a second signal for the same request.
+4. Poll `GET /api/public/v1/conversion-deliveries/{id}` and check Ads diagnostics. The processor rechecks permission before sending. A later explicit denial from the same linked browser revokes the grant. For a withdrawal without that browser, the database operator can delete the matching `booking_attribution_grants` row by verified form event ID before processing. Deletion cannot recall an already submitted conversion.
+
+The checkbox reads “Ja, ich helfe Christoph Holz. Google darf diese Anfrage mitzählen.” A submission, automated classification or company lookup alone does not authorize this manual decision. Do not wait for a call or contract. Recording a win remains independent. Older records without a signed form grant are ineligible for this path. No new GTM tag or automatic inquiry processor is needed.
+
 ### Manual outcomes for an exact visit (including anonymous visits)
 
 A lead journey is not required. The dashboard must retain the numeric `campaign_visits.id` behind each company row; an `ad_clicks.id`, cookie identifier, company ID or IP is not a visit ID. Company recognition is display context for a human decision only, never an attribution join or automatic qualification trigger.

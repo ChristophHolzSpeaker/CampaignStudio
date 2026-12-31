@@ -94,6 +94,9 @@ export const inquiryOptInSchema = z
 		clickId: z.string().regex(/^[A-Za-z0-9_.~-]{1,512}$/)
 	})
 	.strict();
+export const bookingOptInSchema = inquiryOptInSchema.extend({
+	receipt: z.string().min(1).max(1024)
+});
 export const trackingConfigSchema = z
 	.object({
 		gtmContainerId: z

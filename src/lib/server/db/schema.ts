@@ -1,5 +1,7 @@
 import {
 	pgTable,
+	date,
+	check,
 	primaryKey,
 	serial,
 	integer,
@@ -630,6 +632,27 @@ export const lead_events = pgTable(
 	})
 );
 
+export const booking_attribution_grants = pgTable(
+	'booking_attribution_grants',
+	{
+		form_event_id: uuid('form_event_id')
+			.primaryKey()
+			.references(() => lead_events.id, { onDelete: 'cascade' }),
+		campaign_visit_id: integer('campaign_visit_id')
+			.notNull()
+			.unique()
+			.references(() => campaign_visits.id, { onDelete: 'cascade' }),
+		consent_text: text('consent_text').notNull(),
+		policy_version: text('policy_version').notNull(),
+		evidence_ref: text('evidence_ref'),
+		click_kind: text('click_kind').notNull(),
+		click_id: text('click_id').notNull(),
+		observed_at: timestamp('observed_at', { withTimezone: true }).notNull().defaultNow(),
+		expires_at: timestamp('expires_at', { withTimezone: true }).notNull()
+	},
+	(t) => [index('booking_grants_expiry_idx').on(t.expires_at)]
+).enableRLS();
+
 // A minimal, time-limited snapshot of an explicit browser-reported Marketing choice.
 // Missing rows mean unknown, not denial; this is not an authorization for advertising.
 export const inquiry_opt_ins = pgTable(
@@ -1190,3 +1213,21 @@ export const visit_ad_consent = pgTable('visit_ad_consent', {
 	expires_at: timestamp('expires_at', { withTimezone: true }),
 	recorded_at: timestamp('recorded_at', { withTimezone: true }).notNull().defaultNow()
 });
+
+export const engagement_wins = pgTable(
+	'engagement_wins',
+	{
+		journey_id: uuid('journey_id')
+			.primaryKey()
+			.references(() => lead_journeys.id, { onDelete: 'cascade' }),
+		form_event_id: uuid('form_event_id')
+			.notNull()
+			.unique()
+			.references(() => lead_events.id, { onDelete: 'cascade' }),
+		won_on: date('won_on').notNull(),
+		amount_cents: integer('amount_cents').notNull(),
+		recorded_by: uuid('recorded_by').notNull(),
+		recorded_at: timestamp('recorded_at', { withTimezone: true }).notNull().defaultNow()
+	},
+	(t) => [check('engagement_positive_value', sql`${t.amount_cents} > 0`)]
+).enableRLS();
