@@ -1,7 +1,10 @@
+import { inquirySource, landingLabels } from '$lib/server/attribution/inquiry-source';
 import { json } from '@sveltejs/kit';
 import { createFormAttributionReceipt } from '$lib/server/attribution/form-attribution-receipt';
 import { getTrackingConfig } from '$lib/server/tracking/config';
-import { inquiryOptInSchema } from '$lib/tracking/contract';
+import { bookingBinding, verifyVisitReceipt } from '$lib/server/attribution/visit-receipt';
+import { saveBookingGrant } from '$lib/server/tracking/booking-attribution';
+import { bookingOptInSchema, inquiryOptInSchema } from '$lib/tracking/contract';
 import {
 	recordInquiryOptIn,
 	recordFormConsentEvidence
@@ -22,6 +25,8 @@ import type { RequestHandler } from './$types';
 const schema = z.object({
 	campaignPageId: z.number().int().positive(),
 	formKey: z.string().trim().max(120).optional(),
+	landingLabels: landingLabels.optional().catch(undefined),
+	bookingOptIn: bookingOptInSchema.optional().catch(undefined),
 	inquiryOptIn: inquiryOptInSchema.optional().catch(undefined),
 	fields: bookingIntakeSchema
 });
@@ -48,7 +53,16 @@ export const POST: RequestHandler = async ({ request, url, cookies }) => {
 	);
 	if (rateError) return rateError;
 	try {
+		const opt = page.runtimeVersion === 'v10' ? parsed.data.bookingOptIn : undefined;
+		const verified = opt
+			? verifyVisitReceipt(opt.receipt, page.campaignPageId, bookingBinding(opt.kind, opt.clickId))
+			: null;
+		const policy = verified ? await getTrackingConfig(page.campaignId).catch(() => null) : null;
+		const decision = policy ? readBrowserConsent(cookies, policy.consent) : null;
+		const bookingVisitId = policy?.inquiryOptIn && !decision?.marketing ? verified : null;
 		const result = await submitLeadIntake({
+			...(bookingVisitId ? { verifiedVisitId: bookingVisitId } : {}),
+			inquirySource: inquirySource(page, parsed.data.landingLabels, request),
 			intake: parsed.data.fields,
 			campaignId: page.campaignId,
 			campaignPageId: page.campaignPageId,
@@ -62,15 +76,30 @@ export const POST: RequestHandler = async ({ request, url, cookies }) => {
 			logJourneyCreated: true,
 			cta: { key: parsed.data.formKey, section: 'artifact_form' }
 		});
+		// Await the checked permission separately from the optional diagnostics deadline.
+		if (opt && bookingVisitId && policy) {
+			const saved = await saveBookingGrant({
+				visitId: bookingVisitId,
+				formEventId: result.formEventId,
+				pageId: page.campaignPageId,
+				campaignId: page.campaignId,
+				choice: opt,
+				policyVersion: policy.consent.policyVersion,
+				evidenceRef: decision?.evidenceRef
+			}).catch(() => false);
+			if (!saved) console.error('booking_grant_not_saved', { formEventId: result.formEventId });
+		} else if (opt)
+			console.error('booking_grant_not_verified', { formEventId: result.formEventId });
 		let attributionReceipt: string | undefined;
 		if (['v8', 'v9', 'v10'].includes(page.runtimeVersion)) {
 			// Never leave an already-saved lead waiting indefinitely for optional diagnostics.
 			const prepareAttribution = async (): Promise<string | undefined> => {
 				try {
-					const config = await getTrackingConfig(page.campaignId);
+					const config = policy ?? (await getTrackingConfig(page.campaignId));
 					const settings = config.consent;
 					if (
 						page.runtimeVersion === 'v10' &&
+						!opt &&
 						config.inquiryOptIn &&
 						parsed.data.inquiryOptIn &&
 						!config.mappings.some((m) => m.event === 'form_submit')

@@ -172,7 +172,7 @@ describe('artifact response security headers', () => {
 		expect(live).toEqual(injectArtifactRuntime(html, v10, false, true));
 		expect(live).toContain('<body>3');
 		expect(live).toContain('id="cs-consent" hidden');
-		expect(live).toContain('v10.js?revision=edge-2');
+		expect(live).toContain('v10.js?revision=qualified-inquiry-1');
 		const headers = new Headers(artifactResponseHeaders(v10, false, 'https://assets.example.com'));
 		expect(headers.get('vercel-cache-tag')).toBe('artifact-campaign-12');
 		expect(headers.get('vercel-cdn-cache-control')).toContain('s-maxage=60');

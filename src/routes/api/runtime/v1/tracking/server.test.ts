@@ -42,3 +42,21 @@ it('rejects invalid page IDs before lookup', async () => {
 	expect((await request('invalid')).status).toBe(400);
 	expect(mocks.page).not.toHaveBeenCalled();
 });
+
+it('offers booking measurement alongside the browser conversion without exposing offline mappings', async () => {
+	mocks.page.mockResolvedValue({ campaignId: 44, campaignPageId: 269 });
+	const mapping = {
+		event: 'form_submit',
+		channel: 'browser',
+		conversionLabel: 'test',
+		conversionId: 'AW-123'
+	};
+	mocks.config.mockResolvedValue({
+		inquiryOptIn: true,
+		mappings: [mapping, { channel: 'offline', event: 'company_identified' }]
+	});
+	expect((await (await request('269')).json()).data).toEqual({
+		bookingOptIn: true,
+		mappings: [mapping]
+	});
+});

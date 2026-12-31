@@ -13,7 +13,7 @@ const CONSENT_RUNTIME_VERSIONS = ['v6', 'v7', 'v8', 'v9', 'v10'];
 
 export function artifactRuntimeScriptUrl(version: string): string {
 	// The scripts are cached immutably. The new banner needs the matching handlers.
-	if (version === 'v10') return '/campaign-runtime/v10.js?revision=edge-2';
+	if (version === 'v10') return '/campaign-runtime/v10.js?revision=qualified-inquiry-1';
 	const revision = CONSENT_RUNTIME_VERSIONS.includes(version) ? '?revision=explicit-consent-1' : '';
 	return `/campaign-runtime/${version}.js${revision}`;
 }

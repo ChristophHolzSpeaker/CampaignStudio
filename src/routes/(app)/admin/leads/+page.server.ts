@@ -20,7 +20,9 @@ import {
 	sql
 } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
-import type { PageServerLoad } from './$types';
+import { fail, redirect } from '@sveltejs/kit';
+import { journeyInquiries, localDay, recordWin, revenueBySource } from '$lib/server/leads/revenue';
+import type { Actions, PageServerLoad } from './$types';
 
 const CLOSED_STAGES = ['won', 'lost', 'cancelled', 'closed', 'disqualified', 'archived'] as const;
 const ACTIVE_WINDOW_DAYS = 7;
@@ -500,7 +502,16 @@ export const load: PageServerLoad = async ({ url }) => {
 		};
 	}
 
+	const [inquiries, revenue] = await Promise.all([
+		selectedJourneyId ? journeyInquiries(selectedJourneyId) : [],
+		revenueBySource()
+	]);
 	return {
+		inquiries,
+		revenue,
+		today: localDay(),
+		canWin:
+			selectedJourney && !CLOSED_STAGES.some((stage) => stage === selectedJourney.currentStage),
 		filters: {
 			q: query,
 			stage,
@@ -520,4 +531,28 @@ export const load: PageServerLoad = async ({ url }) => {
 		journeys,
 		selectedJourney
 	};
+};
+
+export const actions: Actions = {
+	default: async ({ request, locals }) => {
+		const {
+			data: { user },
+			error
+		} = await locals.supabase.auth.getUser();
+		if (!user || error) return fail(401, { message: 'Sign in to record an engagement.' });
+		const data = await request.formData();
+		const result = await recordWin(Object.fromEntries(data), user.id);
+		if (result === 'saved')
+			redirect(303, '/admin/leads?journey=' + data.get('journeyId') + '#engagement');
+		const messages = {
+			missing: 'The selected inquiry does not belong to this journey.',
+			invalid: 'Enter a valid date and a positive EUR value with up to two decimal places.',
+			date: 'Choose a date between the inquiry and today.',
+			conflict: 'This journey already has a different win. Reload to review it.',
+			closed: 'This journey is already closed.'
+		};
+		return fail(result === 'conflict' || result === 'closed' ? 409 : 400, {
+			message: messages[result]
+		});
+	}
 };

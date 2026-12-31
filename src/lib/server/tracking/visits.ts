@@ -1,8 +1,10 @@
+import { bookingGrant, qualifiedInquiryMapping } from './booking-attribution';
 import { effectiveVisitConsent, visitConsentPolicy } from './consent-policy';
-import { and, desc, eq, lte, inArray } from 'drizzle-orm';
+import { and, desc, eq, lte, inArray, or, isNull, ne } from 'drizzle-orm';
 import { env } from '$env/dynamic/private';
 import { db } from '$lib/server/db';
 import {
+	booking_attribution_grants as grants,
 	ad_clicks,
 	campaign_visits,
 	visit_ad_clicks,
@@ -108,6 +110,15 @@ export async function recordVisitConsent(
 						inArray(page_artifacts.runtime_version, ['v6', 'v7', 'v8', 'v9', 'v10'])
 					)
 				);
+			// Replaying the original banner rejection is not a withdrawal of a later form opt-in.
+			await tx
+				.delete(grants)
+				.where(
+					and(
+						inArray(grants.campaign_visit_id, owned),
+						or(isNull(grants.evidence_ref), ne(grants.evidence_ref, input.evidenceRef))
+					)
+				);
 			const { campaign_visit_id: _visitId, ...decision } = values;
 			await tx
 				.update(visit_ad_consent)
@@ -136,27 +147,35 @@ export async function visitReadiness(
 	const before = query.occurredAt ? new Date(query.occurredAt) : new Date();
 	const attribution = await visitAttribution(visitId, before);
 	if (!attribution) return null;
-	const { visit, clicks } = attribution;
-	const mapping = findMapping(
-		await getTrackingConfig(visit.campaign_id),
-		'offline',
-		query.name,
-		query.action
-	);
+	const { visit } = attribution;
+	const config = await getTrackingConfig(visit.campaign_id);
+	const mapping = findMapping(config, 'offline', query.name, query.action);
 	const reasons: string[] = [];
 	if (visit.visited_at > before) reasons.push('outcome_predates_visit');
 	if (before.getTime() > Date.now() + 60000) reasons.push('outcome_in_future');
 	if (!mapping) reasons.push('missing_offline_mapping');
-	const click = clicks[0];
+	const booking =
+		!query.action && qualifiedInquiryMapping(query.name, mapping)
+			? await bookingGrant(visitId, before, config)
+			: null;
+	const click = booking
+		? {
+				kind: booking.grant.click_kind,
+				click_id: booking.grant.click_id,
+				captured_at: booking.capturedAt
+			}
+		: attribution.clicks[0];
 	if (!click) reasons.push('missing_click_id');
 	else if (Date.now() - click.captured_at.getTime() > 90 * 86400000) reasons.push('click_expired');
 	const blocked =
-		attribution.effectiveConsent.adUserDataConsent === 'GRANTED' ? null : 'consent_denied';
+		booking || attribution.effectiveConsent.adUserDataConsent === 'GRANTED'
+			? null
+			: 'consent_denied';
 	if (blocked) reasons.push(blocked);
 	if (!env.CRM_WRITE_API_TOKEN) reasons.push('crm_write_not_configured');
 	if (!googleConfigured()) reasons.push('google_not_configured');
 	if (!env.CRON_SECRET) reasons.push('processor_not_configured');
-	return { ...attribution, mapping, reasons };
+	return { ...attribution, mapping, reasons, booking, click };
 }
 
 export async function getVisitTracking(
@@ -180,7 +199,19 @@ export async function getVisitTracking(
 	return {
 		visitId,
 		campaignId: result.visit.campaign_id,
-		clicks: result.clicks.map((c) => ({ kind: c.kind, capturedAt: c.captured_at })),
+		bookingAttribution: result.booking
+			? {
+					formEventId: result.booking.grant.form_event_id,
+					journeyId: result.booking.journeyId,
+					consentedAt: result.booking.grant.observed_at,
+					expiresAt: result.booking.grant.expires_at,
+					scope: 'qualified_booking_request'
+				}
+			: null,
+		clicks: (result.booking && result.click ? [result.click] : result.clicks).map((c) => ({
+			kind: c.kind,
+			capturedAt: c.captured_at
+		})),
 		consent: result.effectiveConsent,
 		readiness: {
 			ready: result.reasons.length === 0,

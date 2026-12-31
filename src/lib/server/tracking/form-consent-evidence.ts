@@ -2,7 +2,12 @@ import { and, desc, eq, gt, inArray, lte } from 'drizzle-orm';
 import { db } from '$lib/server/db';
 import type { z } from 'zod';
 import type { inquiryOptInSchema } from '$lib/tracking/contract';
-import { inquiry_opt_ins, form_consent_evidence, lead_events } from '$lib/server/db/schema';
+import {
+	booking_attribution_grants as grants,
+	inquiry_opt_ins,
+	form_consent_evidence,
+	lead_events
+} from '$lib/server/db/schema';
 
 // Independent from the banner. Never grant general ad consent or create an ad_click.
 export async function recordInquiryOptIn(
@@ -79,6 +84,12 @@ export async function latestFormConsentEvidence(journeyId: string) {
 
 // Bound each cron run to keep the existing conversion processor responsive.
 export async function purgeExpiredFormConsentEvidence() {
+	const stale = db
+		.select({ id: grants.form_event_id })
+		.from(grants)
+		.where(lte(grants.expires_at, new Date()))
+		.limit(500);
+	await db.delete(grants).where(inArray(grants.form_event_id, stale));
 	const expired = db
 		.select({ id: form_consent_evidence.form_event_id })
 		.from(form_consent_evidence)

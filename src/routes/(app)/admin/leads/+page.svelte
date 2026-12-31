@@ -1,9 +1,55 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import KpiCard from '$lib/components/analytics/KpiCard.svelte';
 	import SectionPanel from '$lib/components/analytics/SectionPanel.svelte';
-	import type { PageData } from './$types';
+	import type { PageProps } from './$types';
 
-	let { data }: { data: PageData } = $props();
+	let { data, form }: PageProps = $props();
+	const eur = new Intl.NumberFormat('de-AT', { style: 'currency', currency: 'EUR' });
+	const money = (cents: number) => eur.format(cents / 100);
+	const totals = $derived(
+		data.revenue.reduce(
+			(acc, row) => ({
+				cents: acc.cents + row.cents,
+				won: acc.won + row.won,
+				unknown: acc.unknown + (row.creative ? 0 : row.cents)
+			}),
+			{ cents: 0, won: 0, unknown: 0 }
+		)
+	);
+	const ads = $derived.by(() => {
+		const groups = new Map<
+			string,
+			{
+				key: string;
+				campaign: string | null;
+				creative: string | null;
+				inquiries: number;
+				won: number;
+				cents: number;
+				pages: typeof data.revenue;
+			}
+		>();
+		for (const row of data.revenue) {
+			const key = JSON.stringify([row.campaign, row.creative]);
+			const group = groups.get(key) ?? {
+				key,
+				campaign: row.campaign,
+				creative: row.creative,
+				inquiries: 0,
+				won: 0,
+				cents: 0,
+				pages: [] as typeof data.revenue
+			};
+			group.inquiries += row.inquiries;
+			group.won += row.won;
+			group.cents += row.cents;
+			group.pages.push(row);
+			groups.set(key, group);
+		}
+		return [...groups.values()].sort((a, b) => b.cents - a.cents || b.inquiries - a.inquiries);
+	});
+	const win = $derived(data.inquiries.find((i) => i.wonOn));
 
 	const dateTimeFormatter = new Intl.DateTimeFormat('en-US', {
 		dateStyle: 'medium',
@@ -64,7 +110,7 @@
 		);
 	});
 
-	const selectedJourneyHref = (journeyId: string): string => {
+	const selectedJourneyHref = (journeyId: string): `?${string}` => {
 		const params = new URLSearchParams();
 		if (data.filters.q) params.set('q', data.filters.q);
 		if (data.filters.stage) params.set('stage', data.filters.stage);
@@ -72,16 +118,6 @@
 		if (data.filters.openOnly) params.set('openOnly', 'true');
 		params.set('journey', journeyId);
 		return `?${params.toString()}`;
-	};
-
-	const applyFilterHref = (journeyId: string | null): string => {
-		const params = new URLSearchParams();
-		if (data.filters.q) params.set('q', data.filters.q);
-		if (data.filters.stage) params.set('stage', data.filters.stage);
-		if (data.filters.campaign) params.set('campaign', String(data.filters.campaign));
-		if (data.filters.openOnly) params.set('openOnly', 'true');
-		if (journeyId) params.set('journey', journeyId);
-		return params.toString() ? `?${params.toString()}` : '?';
 	};
 
 	const openOnlyChecked = $derived(data.filters.openOnly);
@@ -131,6 +167,62 @@
 	</div>
 
 	<SectionPanel
+		title="Revenue by ad"
+		description="All landing page inquiries across all dates and filters. Values reflect signed engagements."
+		scopeLabel="EUR"
+	>
+		<details class="revenue">
+			<summary
+				><strong>{money(totals.cents)}</strong> · {totals.won} won · {money(totals.unknown)} without an
+				ad ID <span>View breakdown</span></summary
+			>
+			<p>
+				Expand an ad to compare landing page versions. Unknown means the inquiry had no usable
+				label.
+			</p>
+			<div class="table-shell">
+				<table>
+					<thead
+						><tr
+							><th>Google campaign</th><th>Ad ID · utm_content</th><th>Inquiries</th><th>Won</th><th
+								>Revenue</th
+							></tr
+						></thead
+					>
+					<tbody>
+						{#each ads as ad (ad.key)}
+							<tr
+								><td>{ad.campaign ?? 'Unknown'}</td><td>
+									<details>
+										<summary
+											>{ad.creative ?? 'Unknown'} · {ad.pages.length}
+											{ad.pages.length === 1 ? 'version' : 'versions'}</summary
+										>
+										{#each ad.pages as row (JSON.stringify( [row.studio, row.pageId, row.slug, row.version] ))}
+											<div class="version">
+												<strong>{row.slug ?? 'Unknown page'} v{row.version ?? '?'}</strong><span
+													>Studio #{row.studio ?? '?'} · Page #{row.pageId ?? '?'}</span
+												>
+												<span
+													>{row.inquiries}
+													{row.inquiries === 1 ? 'inquiry' : 'inquiries'} · {row.won} won · {money(
+														row.cents
+													)}</span
+												>
+											</div>
+										{/each}
+									</details></td
+								><td>{ad.inquiries}</td><td>{ad.won}</td><td><strong>{money(ad.cents)}</strong></td
+								></tr
+							>
+						{:else}<tr><td colspan="5">No landing page inquiries yet.</td></tr>{/each}
+					</tbody>
+				</table>
+			</div>
+		</details>
+	</SectionPanel>
+
+	<SectionPanel
 		title="Filters"
 		description="Search, narrow, and keep the selected journey in context."
 		scopeLabel="Live"
@@ -169,7 +261,7 @@
 			{/if}
 			<div class="filters-actions">
 				<button type="submit" class="btn-dark">Apply</button>
-				<a href={applyFilterHref(null)} class="btn-light">Reset</a>
+				<a href={resolve('/admin/leads')} class="btn-light">Reset</a>
 			</div>
 		</form>
 	</SectionPanel>
@@ -198,7 +290,7 @@
 						{#each data.journeys as journey (journey.id)}
 							<tr class:selected={journey.id === selectedJourneyId}>
 								<td>
-									<a href={selectedJourneyHref(journey.id)}>
+									<a href={resolve(`/admin/leads${selectedJourneyHref(journey.id)}#engagement`)}>
 										<strong
 											>{formatText(journey.contactName, journey.contactEmail ?? journey.id)}</strong
 										>
@@ -272,6 +364,60 @@
 					</div>
 				</div>
 
+				<section id="engagement">
+					<h3>Speaking engagement</h3>
+					{#if form?.message}<p role="alert">{form.message}</p>{/if}
+					{#if win}<p class="won">Won · {money(win.amountCents ?? 0)} · {win.wonOn}</p>
+					{:else if data.inquiries.length}<p>
+							Record the confirmed contract against the inquiry that led to the booking. This closes
+							the journey and sends nothing to Google.
+						</p>{/if}
+					{#each data.inquiries as item (item.id)}
+						{@const source = item.source}
+						<div class="inquiry">
+							<strong
+								>{formatDateTime(item.at)} · {source?.slug ?? 'Unknown page'} v{source?.version ??
+									'?'}</strong
+							>
+							<p>
+								Studio #{source?.campaignId ?? '?'} · Page #{source?.pageId ?? '?'} · Google campaign
+								{source?.campaign ?? 'unknown'} · Ad {source?.creative ?? 'unknown'}
+							</p>
+							{#if source?.evidence === 'linked_visit'}<small
+									>Historical labels from the linked visit</small
+								>{/if}
+							{#if item.wonOn}<strong>Credited inquiry</strong>
+							{:else if data.canWin && !win}
+								<details>
+									<summary>Record a win for this inquiry</summary>
+									<form method="POST" class="deal">
+										<input type="hidden" name="journeyId" value={selectedJourney.id} />
+										<input type="hidden" name="formId" value={item.id} />
+										<label
+											>Contract value (EUR)<input
+												name="amount"
+												required
+												inputmode="decimal"
+												placeholder="12000,00"
+											/></label
+										>
+										<label
+											>Date won (Vienna)<input
+												name="wonOn"
+												type="date"
+												required
+												min={item.day}
+												max={data.today}
+												value={data.today}
+											/></label
+										>
+										<button class="btn-dark" type="submit">Mark as won</button>
+									</form>
+								</details>
+							{/if}
+						</div>
+					{:else}<p>No landing page inquiry for this journey.</p>{/each}
+				</section>
 				<div class="context-grid">
 					<div>
 						<p>Campaign</p>
@@ -354,7 +500,87 @@
 </section>
 
 <style>
+	#engagement,
+	.inquiry,
+	.revenue {
+		display: grid;
+		gap: 0.65rem;
+		min-width: 0;
+	}
+	#engagement {
+		background: #f8f6f5;
+		padding: 1.1rem;
+		border-radius: 1rem;
+		scroll-margin-top: 5rem;
+	}
+	#engagement h3 {
+		font-size: 1.15rem;
+		font-weight: 650;
+	}
+	.inquiry {
+		background: white;
+		padding: 1rem;
+		border-radius: 0.65rem;
+		overflow-wrap: anywhere;
+	}
+	#engagement p,
+	.revenue p,
+	.deal label {
+		color: #5d3f3f;
+		font-size: 0.85rem;
+	}
+	#engagement .won,
+	.revenue summary strong {
+		color: #126046;
+		font-weight: 700;
+		font-size: 1.25rem;
+	}
+	.version {
+		padding: 0.7rem 0;
+		border-bottom: 1px solid #eee;
+	}
+	.revenue table {
+		min-width: 38rem;
+	}
+	.revenue th:nth-last-child(-n + 3),
+	.revenue td:nth-last-child(-n + 3) {
+		text-align: right;
+		white-space: nowrap;
+		font-variant-numeric: tabular-nums;
+	}
+	summary {
+		cursor: pointer;
+		font-weight: 600;
+	}
+	.revenue summary span,
+	.inquiry summary,
+	[role='alert'] {
+		color: var(--accent);
+	}
+	.revenue summary span {
+		margin-inline-start: 1rem;
+	}
+	.deal {
+		margin-top: 0.8rem;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: end;
+		gap: 0.7rem;
+	}
+	.deal label {
+		display: grid;
+		gap: 0.3rem;
+	}
+	.deal input {
+		padding: 0.6rem;
+		border: 1px solid #d5cbcb;
+		border-radius: 0.3rem;
+		max-width: 100%;
+	}
+
 	.lead-page {
+		min-width: 0;
+		grid-template-columns: minmax(0, 1fr);
 		display: grid;
 		gap: 1.25rem;
 		padding: 1.5rem;
@@ -742,6 +968,30 @@
 		padding: 0.75rem;
 	}
 
+	.lead-page :global(.panel),
+	.lead-page :global(.panel-content),
+	.detail-stack,
+	.timeline-shell,
+	.revenue {
+		grid-template-columns: minmax(0, 1fr);
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+	.lead-page :global(.panel-header) {
+		flex-wrap: wrap;
+	}
+	@media (max-width: 600px) {
+		.lead-page {
+			padding: 0.65rem;
+		}
+		.inquiry,
+		.deal label {
+			min-width: 0;
+		}
+		.deal input {
+			width: 100%;
+		}
+	}
 	@media (max-width: 1100px) {
 		.kpi-grid,
 		.filters,
